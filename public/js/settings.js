@@ -104,11 +104,44 @@ document.addEventListener('DOMContentLoaded', () => {
       document.getElementById('stab-general').classList.toggle('hidden', btn.dataset.stab !== 'general');
       document.getElementById('stab-backup').classList.toggle('hidden', btn.dataset.stab !== 'backup');
       document.getElementById('stab-network').classList.toggle('hidden', btn.dataset.stab !== 'network');
+      document.getElementById('stab-printer').classList.toggle('hidden', btn.dataset.stab !== 'printer');
+      document.getElementById('stab-license').classList.toggle('hidden', btn.dataset.stab !== 'license');
       if (btn.dataset.stab === 'network') loadNetworkTab();
+      if (btn.dataset.stab === 'printer') loadPrinterTab();
+      if (btn.dataset.stab === 'license' && typeof refreshLicense === 'function') refreshLicense();
     });
   });
 
   document.getElementById('netRefreshBtn')?.addEventListener('click', loadNetworkTab);
+
+  document.getElementById('prnRefreshBtn')?.addEventListener('click', loadPrinterTab);
+  document.getElementById('prnSaveBtn')?.addEventListener('click', async () => {
+    try {
+      await savePrinterForm();
+      showToast('تم حفظ إعدادات الطابعة لهذا الجهاز ✔', 'success');
+    } catch (err) { showAlert(err.message); }
+  });
+  document.getElementById('prnTestBtn')?.addEventListener('click', async (e) => {
+    e.target.disabled = true;
+    try {
+      await savePrinterForm();
+      const html = renderPrinterTestHtml();
+      if (!silentPrintingEnabled()) {
+        showToast('الطباعة الصامتة غير مفعلة — ستظهر نافذة الطباعة', 'info');
+        printOrPreview(html, 'طباعة تجريبية');
+        return;
+      }
+      const r = await printSilently(html);
+      showAlert(r.ok ? 'تم إرسال صفحة التجربة للطابعة ✔' : `فشلت الطباعة: ${r.error}`);
+    } catch (err) { showAlert(err.message); } finally { e.target.disabled = false; }
+  });
+  document.getElementById('prnDrawerBtn')?.addEventListener('click', async () => {
+    try {
+      await savePrinterForm();
+      const r = await window.spardexDesktop.openCashDrawer();
+      showAlert(r.ok ? 'تم إرسال أمر فتح الدرج ✔' : `تعذّر فتح الدرج: ${r.error}`);
+    } catch (err) { showAlert(err.message); }
+  });
 
   document.getElementById('netOpenSetupBtn')?.addEventListener('click', async () => {
     if (!window.spardexDesktop?.openSetup) {
@@ -259,4 +292,59 @@ async function loadNetworkTab() {
   } catch (err) {
     showToast(err.message, 'error');
   }
+}
+
+// ==================== PRINTER TAB (desktop only, per terminal) ====================
+async function loadPrinterTab() {
+  const desktop = Boolean(window.spardexDesktop && window.spardexDesktop.listPrinters);
+  document.getElementById('printerDesktopOnly').classList.toggle('hidden', desktop);
+  document.getElementById('printerForm').classList.toggle('hidden', !desktop);
+  if (!desktop) return;
+  const p = getPrinterSettings() || {};
+  const sel = document.getElementById('prnName');
+  sel.innerHTML = '<option value="">جارٍ البحث عن الطابعات...</option>';
+  let printers = [];
+  try { printers = await window.spardexDesktop.listPrinters(); } catch { /* ignore */ }
+  const opts = ['<option value="">الطابعة الافتراضية في ويندوز</option>'];
+  printers.forEach((pr) => {
+    opts.push(`<option value="${escapeHtml(pr.name)}">${escapeHtml(pr.displayName || pr.name)}${pr.isDefault ? ' (افتراضية)' : ''}</option>`);
+  });
+  if (p.name && !printers.some((pr) => pr.name === p.name)) opts.push(`<option value="${escapeHtml(p.name)}">${escapeHtml(p.name)} (غير متصلة)</option>`);
+  sel.innerHTML = opts.join('');
+  sel.value = p.name || '';
+  document.getElementById('prnPaper').value = String(p.paperWidth || 80);
+  document.getElementById('prnCopies').value = String(p.copies || 1);
+  document.getElementById('prnSilent').checked = Boolean(p.silent);
+  document.getElementById('prnAuto').checked = p.autoPrint !== false;
+  document.getElementById('prnDrawer').checked = Boolean(p.openDrawer);
+}
+
+async function savePrinterForm() {
+  if (!window.spardexDesktop?.savePrinterSettings) throw new Error('هذا الخيار متاح فقط في برنامج سطح المكتب.');
+  const printer = {
+    name: document.getElementById('prnName').value,
+    paperWidth: Number(document.getElementById('prnPaper').value),
+    copies: Number(document.getElementById('prnCopies').value),
+    silent: document.getElementById('prnSilent').checked,
+    autoPrint: document.getElementById('prnAuto').checked,
+    openDrawer: document.getElementById('prnDrawer').checked
+  };
+  const r = await window.spardexDesktop.savePrinterSettings(printer);
+  if (!r || !r.ok) throw new Error((r && r.error) || 'تعذّر حفظ إعدادات الطابعة');
+  window.DesktopInfo = { ...(window.DesktopInfo || {}), printer: r.printer || printer };
+}
+
+function renderPrinterTestHtml() {
+  const s = window.AppState.settings || {};
+  const p = getPrinterSettings() || {};
+  return `
+    <div class="receipt-center"><div class="receipt-store">${escapeHtml(s.store_name || 'Spardex Cashier Pro')}</div></div>
+    <div class="z-title">صفحة تجربة الطابعة</div>
+    <div class="z-section">
+      <div class="z-row"><span>الطابعة:</span><span>${escapeHtml(p.name || 'الافتراضية')}</span></div>
+      <div class="z-row"><span>عرض الورق:</span><span>${p.paperWidth || 80} ملم</span></div>
+      <div class="z-row"><span>الجهاز:</span><span>${escapeHtml((typeof getTerminalName === 'function' && getTerminalName()) || '-')}</span></div>
+      <div class="z-row strong"><span>مبلغ تجريبي:</span><span>${fmt(125000)}</span></div>
+    </div>
+    <div class="receipt-footer-text">إذا ظهرت هذه الورقة كاملة وقُطعت تلقائياً فالطباعة تعمل ✔<br/>Spardex Lab LLC</div>`;
 }

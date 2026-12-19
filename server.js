@@ -6,6 +6,7 @@ const os = require('os');
 const multer = require('multer');
 const bcrypt = require('bcryptjs');
 const pkg = require('./package.json');
+const license = require('./lib/license');
 
 const {
   DB_PATH,
@@ -159,6 +160,36 @@ app.use((req, res, next) => {
 });
 
 // ==================== PUBLIC ROUTES ====================
+// ==================== LICENSE ====================
+function licenseStatus() {
+  return license.getStatus(getAllSettings());
+}
+
+function terminalLimitError(terminal) {
+  const st = licenseStatus();
+  const active = new Set([...liveClients.values()].map((c) => c.terminal));
+  if (!terminal || active.has(terminal)) return null;
+  if (active.size >= st.terminals) {
+    return `الترخيص يسمح بتشغيل ${st.terminals} أجهزة كاشير فقط في نفس الوقت، وهي متصلة حالياً (${[...active].join('، ')}). أغلق أحد الأجهزة أو اطلب ترخيصاً لعدد أكبر من Spardex Lab.`;
+  }
+  return null;
+}
+
+app.get('/api/license', (_req, res) => {
+  res.json(licenseStatus());
+});
+
+app.post('/api/license/activate', (req, res) => {
+  const key = String((req.body && req.body.key) || '').trim();
+  const v = license.verifyKey(key);
+  if (!v.ok) return res.status(400).json({ error: v.error });
+  getDb().prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+    .run('license_key', key.replace(/\s+/g, ''));
+  logActivity(null, 'النظام', 'LICENSE_ACTIVATED', `Licensed to ${v.payload.name} (${v.payload.terminals} terminals, exp ${v.payload.exp || 'never'})`);
+  broadcast('license', {});
+  res.json(licenseStatus());
+});
+
 app.get('/api/health', (_req, res) => {
   const s = getAllSettings();
   res.json({
@@ -193,6 +224,9 @@ app.post('/api/auth/login', (req, res) => {
   if (!user || !bcrypt.compareSync(String(password), user.password_hash)) {
     return res.status(401).json({ error: 'اسم المستخدم أو كلمة المرور غير صحيحة' });
   }
+
+  const limitErr = terminalLimitError(terminalFromReq(req));
+  if (limitErr) return res.status(403).json({ error: limitErr, code: 'TERMINALS' });
 
   const now = nowLocalString();
   db.prepare('UPDATE users SET last_login = ? WHERE id = ?').run(now, user.id);
@@ -681,6 +715,13 @@ app.post('/api/sales', requireAuth, requirePermission('pos'), (req, res) => {
   if (!Array.isArray(items) || items.length === 0) {
     return res.status(400).json({ error: 'السلة فارغة' });
   }
+  const lic = licenseStatus();
+  if (lic.state === 'expired') {
+    return res.status(403).json({
+      error: 'انتهت الفترة التجريبية / صلاحية الترخيص. يرجى تفعيل البرنامج للمتابعة بالبيع (الإعدادات ← الترخيص).',
+      code: 'LICENSE'
+    });
+  }
   const clientRef = client_ref ? String(client_ref).slice(0, 64) : null;
 
   // Idempotency: if this exact checkout was already saved (e.g. network dropped before the
@@ -763,10 +804,11 @@ app.post('/api/sales', requireAuth, requirePermission('pos'), (req, res) => {
   try {
     const lastInv = db.prepare('SELECT MAX(invoice_number) AS max_num FROM sales').get();
     invoiceNumber = (lastInv?.max_num || 0) + 1;
+    const shift = getOrOpenShift(req);
     const saleInfo = db.prepare(`
-      INSERT INTO sales (invoice_number, subtotal, discount, net_total, total_cost, profit, paid_amount, change_amount, status, payment_method, customer_name, user_id, user_name, created_at, terminal_name, client_ref)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'مكتمل', ?, ?, ?, ?, ?, ?, ?)
-    `).run(invoiceNumber, subtotal, numDiscount, netTotal, totalCost, profit, numPaid, changeAmount, payMethod, custName, req.user.id, req.user.full_name, createdAt, req.terminal || '', clientRef);
+      INSERT INTO sales (invoice_number, subtotal, discount, net_total, total_cost, profit, paid_amount, change_amount, status, payment_method, customer_name, user_id, user_name, created_at, terminal_name, client_ref, shift_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'مكتمل', ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(invoiceNumber, subtotal, numDiscount, netTotal, totalCost, profit, numPaid, changeAmount, payMethod, custName, req.user.id, req.user.full_name, createdAt, req.terminal || '', clientRef, shift.id);
 
     const saleId = saleInfo.lastInsertRowid;
     const insertItem = db.prepare(`
@@ -901,10 +943,11 @@ app.post('/api/sales/:id/return', requireAuth, requirePermission('reports'), (re
     db.prepare('UPDATE sales SET net_total = ?, total_cost = ?, profit = ?, status = ? WHERE id = ?')
       .run(newNet, newCost, newProfit, newStatus, sale.id);
 
+    const retShift = getOrOpenShift(req);
     db.prepare(`
-      INSERT INTO sales_returns (sale_id, invoice_number, total_refund, reason, user_id, user_name, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(sale.id, sale.invoice_number, totalRefund, String(reason || '').trim(), req.user.id, req.user.full_name, createdAt);
+      INSERT INTO sales_returns (sale_id, invoice_number, total_refund, reason, user_id, user_name, created_at, shift_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(sale.id, sale.invoice_number, totalRefund, String(reason || '').trim(), req.user.id, req.user.full_name, createdAt, retShift.id);
 
     db.exec('COMMIT');
     broadcast('stock', { updates: stockUpdates, by: req.terminal || '' });
@@ -915,6 +958,147 @@ app.post('/api/sales/:id/return', requireAuth, requirePermission('reports'), (re
     try { db.exec('ROLLBACK'); } catch { /* ignore */ }
     res.status(500).json({ error: `فشل تنفيذ المرتجع: ${err.message}` });
   }
+});
+
+// ==================== SHIFTS & Z REPORT ====================
+// One open shift per terminal (cash drawer). Every sale / return is linked to the open shift of the
+// terminal that made it. If a cashier sells without opening a shift, one is opened automatically (opening cash 0).
+function getOpenShift(terminal) {
+  return getDb().prepare("SELECT * FROM shifts WHERE terminal_name = ? AND status = 'مفتوحة' ORDER BY id DESC LIMIT 1").get(terminal || '');
+}
+
+function getOrOpenShift(req, openingCash = 0, notes = 'فتح تلقائي عند أول عملية') {
+  const existing = getOpenShift(req.terminal);
+  if (existing) return existing;
+  const db = getDb();
+  const info = db.prepare(`
+    INSERT INTO shifts (terminal_name, opened_by_id, opened_by, opened_at, opening_cash, notes, status)
+    VALUES (?, ?, ?, ?, ?, ?, 'مفتوحة')
+  `).run(req.terminal || '', req.user.id, req.user.full_name, nowLocalString(), Number(openingCash) || 0, notes);
+  return db.prepare('SELECT * FROM shifts WHERE id = ?').get(info.lastInsertRowid);
+}
+
+function shiftSummary(shift) {
+  const db = getDb();
+  const sales = db.prepare(`
+    SELECT payment_method, COUNT(*) AS count, COALESCE(SUM(subtotal - discount), 0) AS total, COALESCE(SUM(discount), 0) AS discount
+    FROM sales WHERE shift_id = ? GROUP BY payment_method
+  `).all(shift.id);
+  const refunds = db.prepare(`
+    SELECT s.payment_method, COUNT(r.id) AS count, COALESCE(SUM(r.total_refund), 0) AS total
+    FROM sales_returns r JOIN sales s ON s.id = r.sale_id
+    WHERE r.shift_id = ? GROUP BY s.payment_method
+  `).all(shift.id);
+  const moves = db.prepare('SELECT * FROM cash_movements WHERE shift_id = ? ORDER BY id ASC').all(shift.id);
+  const byCashier = db.prepare(`
+    SELECT user_name, COUNT(*) AS count, COALESCE(SUM(subtotal - discount), 0) AS total
+    FROM sales WHERE shift_id = ? GROUP BY user_id, user_name ORDER BY total DESC
+  `).all(shift.id);
+  const pick = (rows, m) => rows.find((r) => r.payment_method === m) || { count: 0, total: 0, discount: 0 };
+  const cashSales = pick(sales, 'نقد');
+  const cardSales = pick(sales, 'بطاقة');
+  const cashRefunds = pick(refunds, 'نقد');
+  const cardRefunds = pick(refunds, 'بطاقة');
+  const deposits = moves.filter((m) => m.type === 'إيداع').reduce((a, m) => a + Number(m.amount), 0);
+  const withdrawals = moves.filter((m) => m.type === 'سحب').reduce((a, m) => a + Number(m.amount), 0);
+  const opening = Number(shift.opening_cash) || 0;
+  const expectedCash = opening + cashSales.total - cashRefunds.total + deposits - withdrawals;
+  return {
+    opening_cash: opening,
+    invoice_count: cashSales.count + cardSales.count,
+    cash_sales: cashSales.total,
+    cash_count: cashSales.count,
+    card_sales: cardSales.total,
+    card_count: cardSales.count,
+    total_sales: cashSales.total + cardSales.total,
+    discounts: cashSales.discount + cardSales.discount,
+    cash_refunds: cashRefunds.total,
+    card_refunds: cardRefunds.total,
+    refunds_count: cashRefunds.count + cardRefunds.count,
+    net_sales: cashSales.total + cardSales.total - cashRefunds.total - cardRefunds.total,
+    deposits,
+    withdrawals,
+    expected_cash: expectedCash,
+    movements: moves,
+    by_cashier: byCashier
+  };
+}
+
+app.get('/api/shifts/current', requireAuth, requirePermission('pos'), (req, res) => {
+  const shift = getOpenShift(req.terminal);
+  if (!shift) return res.json({ shift: null });
+  res.json({ shift, summary: shiftSummary(shift) });
+});
+
+app.post('/api/shifts/open', requireAuth, requirePermission('pos'), (req, res) => {
+  if (getOpenShift(req.terminal)) return res.status(400).json({ error: 'توجد وردية مفتوحة بالفعل على هذا الجهاز' });
+  const opening = Number(req.body && req.body.opening_cash);
+  if (!Number.isFinite(opening) || opening < 0) return res.status(400).json({ error: 'يرجى إدخال مبلغ افتتاحي صحيح' });
+  const shift = getOrOpenShift(req, opening, String((req.body && req.body.notes) || '').trim());
+  logActivity(req.user.id, req.user.full_name, 'SHIFT_OPEN', `Shift #${shift.id} on ${req.terminal} - opening ${opening}`);
+  broadcast('shifts', {});
+  res.status(201).json({ shift, summary: shiftSummary(shift) });
+});
+
+app.post('/api/shifts/current/cash-move', requireAuth, requirePermission('pos'), (req, res) => {
+  const { type, amount, reason } = req.body || {};
+  const amt = Number(amount);
+  if (!['إيداع', 'سحب'].includes(type)) return res.status(400).json({ error: 'نوع الحركة غير صحيح' });
+  if (!Number.isFinite(amt) || amt <= 0) return res.status(400).json({ error: 'يرجى إدخال مبلغ صحيح' });
+  if (!String(reason || '').trim()) return res.status(400).json({ error: 'يرجى كتابة سبب الحركة' });
+  const shift = getOrOpenShift(req);
+  getDb().prepare(`
+    INSERT INTO cash_movements (shift_id, type, amount, reason, user_id, user_name, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(shift.id, type, amt, String(reason).trim(), req.user.id, req.user.full_name, nowLocalString());
+  logActivity(req.user.id, req.user.full_name, 'CASH_MOVE', `${type} ${amt} - ${reason} (shift #${shift.id})`);
+  res.status(201).json({ shift, summary: shiftSummary(shift) });
+});
+
+app.post('/api/shifts/:id/close', requireAuth, requirePermission('pos'), (req, res) => {
+  const db = getDb();
+  const shift = db.prepare('SELECT * FROM shifts WHERE id = ?').get(req.params.id);
+  if (!shift) return res.status(404).json({ error: 'الوردية غير موجودة' });
+  if (shift.status !== 'مفتوحة') return res.status(400).json({ error: 'هذه الوردية مغلقة بالفعل' });
+  const canManage = req.user.role === 'مدير' || req.user.permissions.reports;
+  if (shift.terminal_name !== req.terminal && !canManage) {
+    return res.status(403).json({ error: 'لا يمكنك إغلاق وردية جهاز آخر' });
+  }
+  const counted = Number(req.body && req.body.counted_cash);
+  if (!Number.isFinite(counted) || counted < 0) return res.status(400).json({ error: 'يرجى إدخال المبلغ الموجود فعلياً في الصندوق' });
+  const summary = shiftSummary(shift);
+  const difference = counted - summary.expected_cash;
+  const closedAt = nowLocalString();
+  db.prepare(`
+    UPDATE shifts SET status = 'مغلقة', closed_by_id = ?, closed_by = ?, closed_at = ?, expected_cash = ?, counted_cash = ?, difference = ?, summary_json = ?,
+      notes = TRIM(notes || ' ' || ?)
+    WHERE id = ?
+  `).run(req.user.id, req.user.full_name, closedAt, summary.expected_cash, counted, difference, JSON.stringify(summary), String((req.body && req.body.notes) || '').trim(), shift.id);
+  logActivity(req.user.id, req.user.full_name, 'SHIFT_CLOSE', `Z report shift #${shift.id} (${shift.terminal_name}) expected ${summary.expected_cash} counted ${counted} diff ${difference}`);
+  broadcast('shifts', {});
+  const closed = db.prepare('SELECT * FROM shifts WHERE id = ?').get(shift.id);
+  res.json({ shift: closed, summary, settings: getAllSettings() });
+});
+
+app.get('/api/shifts', requireAuth, requirePermission('reports'), (req, res) => {
+  const clauses = ['1=1'];
+  const params = [];
+  if (req.query.from) { clauses.push('date(opened_at) >= date(?)'); params.push(req.query.from); }
+  if (req.query.to) { clauses.push('date(opened_at) <= date(?)'); params.push(req.query.to); }
+  const rows = getDb().prepare(`SELECT * FROM shifts WHERE ${clauses.join(' AND ')} ORDER BY id DESC LIMIT 300`).all(...params);
+  res.json(rows.map((sh) => {
+    const summary = sh.status === 'مفتوحة' ? shiftSummary(sh) : safeJsonParse(sh.summary_json, null) || shiftSummary(sh);
+    return { ...sh, summary_json: undefined, summary };
+  }));
+});
+
+app.get('/api/shifts/:id', requireAuth, (req, res) => {
+  const shift = getDb().prepare('SELECT * FROM shifts WHERE id = ?').get(req.params.id);
+  if (!shift) return res.status(404).json({ error: 'الوردية غير موجودة' });
+  const canView = req.user.role === 'مدير' || req.user.permissions.reports || shift.terminal_name === req.terminal;
+  if (!canView) return res.status(403).json({ error: 'ليس لديك صلاحية' });
+  const summary = shift.status === 'مفتوحة' ? shiftSummary(shift) : safeJsonParse(shift.summary_json, null) || shiftSummary(shift);
+  res.json({ shift: { ...shift, summary_json: undefined }, summary, settings: getAllSettings() });
 });
 
 // ==================== HELD CARTS ====================

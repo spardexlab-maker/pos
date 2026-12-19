@@ -88,6 +88,16 @@ function startLiveSync() {
     } catch { /* ignore */ }
   });
 
+  es.addEventListener('license', () => {
+    if (typeof refreshLicense === 'function') refreshLicense();
+  });
+
+  es.addEventListener('shifts', () => {
+    if (typeof refreshShiftChip === 'function') refreshShiftChip();
+    const shiftsTab = document.getElementById('rep-tab-shifts');
+    if (window.AppState.currentView === 'reports' && shiftsTab && !shiftsTab.classList.contains('hidden') && typeof loadShiftsReport === 'function') loadShiftsReport();
+  });
+
   es.addEventListener('reload', () => {
     showToast('تم استعادة قاعدة البيانات من الجهاز الرئيسي، سيتم إعادة التحميل...', 'info');
     setTimeout(() => window.location.reload(), 1500);

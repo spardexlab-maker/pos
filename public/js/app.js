@@ -107,6 +107,7 @@ function showLoginScreen() {
   }
   document.getElementById('loginScreen').classList.remove('hidden');
   loadPublicStoreInfo();
+  if (typeof refreshLicense === 'function') refreshLicense();
   const savedUser = localStorage.getItem('super_pos_saved_user');
   if (savedUser) document.getElementById('loginUsername').value = savedUser;
 }
@@ -134,6 +135,7 @@ function switchView(viewName) {
   });
 
   if (viewName === 'pos' && typeof loadPosData === 'function') loadPosData();
+  if (viewName === 'pos' && typeof maybePromptOpenShift === 'function') maybePromptOpenShift();
   if (viewName === 'products' && typeof loadProductsView === 'function') loadProductsView();
   if (viewName === 'expenses' && typeof loadExpensesView === 'function') loadExpensesView();
   if (viewName === 'reports' && typeof loadReportsView === 'function') loadReportsView();
@@ -154,6 +156,8 @@ async function enterApp(user) {
   const defaultView = applyUserPermissions(user);
   switchView(defaultView);
   if (typeof startLiveSync === 'function') startLiveSync();
+  if (typeof refreshShiftChip === 'function') refreshShiftChip();
+  if (typeof refreshLicense === 'function') refreshLicense();
 }
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -239,7 +243,8 @@ document.addEventListener('DOMContentLoaded', () => {
         showAlert('⚠ تنبيه أمني: أنت تستخدم كلمة المرور الافتراضية (123456).\nغيّرها الآن من شاشة "المستخدمون" لأن البرنامج متاح لأجهزة الشبكة.');
       }
     } catch (err) {
-      showAlert(err.message);
+      playBeep('error');
+      showAlert(err.code === 'TERMINALS' ? `⛔ ${err.message}` : err.message);
     } finally {
       submitBtn.disabled = false;
     }
@@ -251,6 +256,7 @@ document.addEventListener('DOMContentLoaded', () => {
     window.AppState.token = '';
     window.AppState.user = null;
     localStorage.removeItem('super_pos_token');
+    sessionStorage.removeItem('spx_shift_prompted');
     showSplashThen(showLoginScreen);
   });
 

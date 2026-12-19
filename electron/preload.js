@@ -12,5 +12,10 @@ contextBridge.exposeInMainWorld('spardexDesktop', {
   openSetup: () => ipcRenderer.invoke('net:openSetup'),
   cancelSetup: () => ipcRenderer.invoke('net:cancelSetup'),
   retryConnect: () => ipcRenderer.invoke('net:retryConnect'),
-  addFirewallRule: () => ipcRenderer.invoke('net:addFirewallRule')
+  addFirewallRule: () => ipcRenderer.invoke('net:addFirewallRule'),
+  // Silent receipt printing (per-computer printer settings)
+  listPrinters: () => ipcRenderer.invoke('print:listPrinters'),
+  savePrinterSettings: (printer) => ipcRenderer.invoke('print:saveSettings', printer),
+  printHtml: (html, overrides) => ipcRenderer.invoke('print:html', html, overrides),
+  openCashDrawer: () => ipcRenderer.invoke('print:openDrawer')
 });

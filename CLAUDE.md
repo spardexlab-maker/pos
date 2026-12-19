@@ -1,12 +1,12 @@
 # CLAUDE.md — Project Handoff & Engineering Guide
 
-This file provides complete context for **Claude** (or any developer) taking over **Spardex Cashier Pro** (`v2.3.0`) by **Spardex Lab LLC**.
+This file provides complete context for **Claude** (or any developer) taking over **Spardex Cashier Pro** (`v2.4.0`) by **Spardex Lab LLC**.
 
 ---
 
 ## 1. Brand & Company Identity
 - **App Name:** `Spardex Cashier Pro`
-- **Version:** `2.3.0`
+- **Version:** `2.4.0`
 - **Company:** `Spardex Lab LLC` (`شركة سباردكس لاب للحلول البرمجية`)
 - **Tagline:** `برمجيات تُبنى بعناية` / `Software, thoughtfully built.`
 - **Website:** `https://www.spardexlab.site/`
@@ -42,7 +42,7 @@ This file provides complete context for **Claude** (or any developer) taking ove
 - **Live Packaged DB Path:** `%APPDATA%\super-pos\super_pos_data\data\super_pos.db`
   - **CRITICAL:** Keep `SUPER_POS_DATA_DIR` pointing to `path.join(app.getPath('appData'), 'super-pos', 'super_pos_data')` in `electron/main.js` so existing customer installations never lose data when upgrading to newer versions!
 - **Safe Migrations:** Uses `CREATE TABLE IF NOT EXISTS` and `ensureColumn(conn, table, column, def)`. Never drop/overwrite user tables on upgrade.
-- **15 Tables:**
+- **17 Tables:**
   1. `settings` (store info, `currency_symbol` default `د.ع`, `hide_decimals` default `true`, `enable_sound`, `expiry_alert_days`, `auto_backup_enabled` default `true`, `backup_path`, `last_auto_backup`)
   2. `users` (default seeded `admin` / `123456`, JSON `permissions`: `pos`, `products`, `expenses`, `reports`, `users`, `settings`)
   3. `categories`
@@ -58,6 +58,9 @@ This file provides complete context for **Claude** (or any developer) taking ove
   13. `activity_logs`
   14. `backups` (auto-retains last 30 automatic backups, supports external `.db` restore with automatic safety snapshot first)
   15. `sessions` (v2.3.0 — persisted login tokens with `terminal_name`, pruned after 30 days idle)
+  16. `shifts` (v2.4.0 — one open shift per `terminal_name`; opening/expected/counted cash, difference, frozen `summary_json` on close, status `مفتوحة`/`مغلقة`)
+  17. `cash_movements` (v2.4.0 — `إيداع`/`سحب` per shift)
+- v2.4.0 columns: `sales.shift_id`, `sales_returns.shift_id`; settings `trial_started`, `license_key`.
 - v2.3.0 columns: `sales.terminal_name`, `sales.client_ref` (unique partial index). Indexes on `sales(created_at)`, `sale_items(sale_id)`, `stock_movements(product_id)`.
 
 ---
@@ -71,6 +74,13 @@ This file provides complete context for **Claude** (or any developer) taking ove
 | `electron/config.js` | Terminal role config (`terminal-config.json`), default ports |
 | `electron/discovery.js` | UDP auto-discovery of the main computer + health check |
 | `electron/ui/` | `setup.html` (role wizard), `offline.html` (connecting screen), `ui.css` |
+| `electron/printing.js` | v2.4 silent printing (hidden window → `webContents.print({silent})`, page height measured; `SPARDEX_PRINT_TO_PDF=<dir>` saves PDFs for testing) + cash drawer kick via PowerShell/winspool RAW |
+| `lib/license.js` | Machine ID + Ed25519 license verification (embedded public key), 14-day trial, terminal limit |
+| `scripts/license-keygen.js` | CLI to issue/verify keys (needs the PRIVATE key, never committed, not packaged) |
+| `tools/license-generator.html` | Offline browser key generator (WebCrypto Ed25519, loads PRIVATE.pem from a file input) |
+| `public/js/shifts.js` | Shift chip/modal, X & Z reports, cash moves, reports "الورديات" tab |
+| `public/js/license.js` | License banner/chip/modal, activation |
+| `public/css/print.css` | Standalone thermal print CSS (80/58mm) used by silent print |
 | `electron/preload.js` | Context-isolated bridge (`window.spardexDesktop.*`) |
 | `public/js/live.js` | SSE live sync, connection status chip, offline banner, topbar clock |
 | `public/vendor/` | Bundled Chart.js, JsBarcode, Cairo font (offline) |
@@ -101,9 +111,13 @@ This file provides complete context for **Claude** (or any developer) taking ove
 ---
 
 ## 6. Recommended Next Features (Roadmap)
-1. **Silent Direct Thermal Printing (`Silent Print`):** Use Electron `webContents.print({ silent: true, printBackground: true, deviceName })` + `getPrintersAsync()` in Settings so pressing `F9` prints & cuts immediately on `Xprinter 260` in < 0.5s with zero print dialog (support `80mm` & `58mm` + cash drawer kick).
+1. ~~Silent printing~~, ~~Shift/Z report~~, ~~License activation~~ — done in v2.4.0. Remaining idea: optional ESC/POS raw text mode for very old printers.
 2. ~~Bundle `Chart.js` & `JsBarcode` locally~~ (done in v2.3.0). ~~Multi-terminal LAN mode~~ (done in v2.3.0).
 3. **Customers & Credit/Debt Ledger (`العملاء والديون / الآجل`):** Credit sales, partial/full debt repayments, payment receipts, customer statements.
-4. **Shift Management & Cash Drawer Z-Report (`الورديات وجرد الصندوق`).**
 5. **Dual Currency (`IQD + USD`)** with daily exchange rate.
-6. **Hardware-Bound License Activation (`Machine ID` + Key Generator)** for commercial distribution.
+
+### v2.4.0 license model
+- Key = `SPX1.<b64url(JSON {v,mid,name,terminals,exp,iat})>.<b64url(Ed25519 sig)>`, bound to the **main computer's** Machine ID (sha256 of Windows MachineGuid). Clients inherit it.
+- `GET /api/license` (public), `POST /api/license/activate` (public, key verified server-side). Expired → `POST /api/sales` returns 403 `code:LICENSE`. Login from a new terminal beyond the licensed count of live SSE terminals → 403 `code:TERMINALS`.
+- The PRIVATE key is held by Spardex Lab only (`.gitignore` blocks `keys/` and `*PRIVATE*.pem`). Losing it means no new keys for the embedded public key.
+- Printer settings live per terminal in `terminal-config.json` → `printer {silent,name,paperWidth,copies,autoPrint,openDrawer}`; IPC `print:listPrinters|saveSettings|html|openDrawer`.

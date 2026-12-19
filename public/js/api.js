@@ -44,7 +44,11 @@ async function apiRequest(url, options = {}) {
       localStorage.removeItem('super_pos_token');
       if (typeof showLoginScreen === 'function') showLoginScreen();
     }
-    throw new Error((data && data.error) || 'حدث خطأ غير متوقع');
+    const apiErr = new Error((data && data.error) || 'حدث خطأ غير متوقع');
+    apiErr.status = res.status;
+    apiErr.code = data && data.code;
+    if (apiErr.code === 'LICENSE' && typeof openLicenseModal === 'function') setTimeout(openLicenseModal, 50);
+    throw apiErr;
   }
   return data;
 }
@@ -208,11 +212,118 @@ function renderReceiptHtml(sale, items, settings) {
 
 function openReceiptModal(sale, items, settings) {
   document.getElementById('receiptPrintArea').innerHTML = renderReceiptHtml(sale, items, settings);
+  const t = document.querySelector('#receiptModal .modal-title');
+  if (t) t.textContent = 'طباعة الفاتورة';
   openModal('receiptModal');
 }
 
-function printCurrentReceipt() {
+// ==================== PRINTING ====================
+function getPrinterSettings() {
+  return (window.DesktopInfo && window.DesktopInfo.printer) || null;
+}
+
+function silentPrintingEnabled() {
+  const p = getPrinterSettings();
+  return Boolean(p && p.silent && window.spardexDesktop && typeof window.spardexDesktop.printHtml === 'function');
+}
+
+// Wraps receipt/Z HTML into a standalone document for the hidden print window
+function buildPrintDocument(innerHtml, paperWidth) {
+  const width = Number(paperWidth || (getPrinterSettings() || {}).paperWidth) === 58 ? 58 : 80;
+  const origin = window.location.origin;
+  return `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8" />
+    <base href="${origin}/" />
+    <link rel="stylesheet" href="${origin}/vendor/cairo.css" />
+    <link rel="stylesheet" href="${origin}/css/print.css" />
+    <style>:root{--paper-width:${width}mm}</style>
+  </head><body class="paper-${width}"><div class="receipt-paper">${innerHtml}</div></body></html>`;
+}
+
+// Prints HTML silently on the configured printer. Returns { ok, error }.
+async function printSilently(innerHtml, overrides) {
+  if (!silentPrintingEnabled()) return { ok: false, error: 'الطباعة المباشرة غير مفعلة' };
+  const p = getPrinterSettings() || {};
+  const opts = { name: p.name, paperWidth: p.paperWidth, copies: p.copies, ...(overrides || {}) };
+  return window.spardexDesktop.printHtml(buildPrintDocument(innerHtml, opts.paperWidth), opts);
+}
+
+async function openDrawerIfEnabled(paymentMethod) {
+  const p = getPrinterSettings();
+  if (!p || !p.openDrawer || paymentMethod !== 'نقد' || !window.spardexDesktop?.openCashDrawer) return;
+  const r = await window.spardexDesktop.openCashDrawer();
+  if (!r.ok) showToast(`درج النقود: ${r.error}`, 'error');
+}
+
+async function printCurrentReceipt() {
+  if (silentPrintingEnabled()) {
+    const r = await printSilently(document.getElementById('receiptPrintArea').innerHTML);
+    if (r.ok) { showToast('تم إرسال الفاتورة للطابعة ✔', 'success'); return; }
+    showToast(`تعذّرت الطباعة المباشرة: ${r.error} — ستظهر نافذة الطباعة`, 'error');
+  }
   document.body.classList.add('printing-receipt');
   window.print();
   setTimeout(() => document.body.classList.remove('printing-receipt'), 500);
+}
+
+// ==================== Z REPORT (shift closing) ====================
+function renderZReportHtml(shift, summary, settings) {
+  const sm = summary || {};
+  const row = (label, val, cls = '') => `<div class="z-row ${cls}"><span>${label}</span><span>${val}</span></div>`;
+  const diff = Number(shift.difference || 0);
+  const diffText = shift.status === 'مغلقة'
+    ? (Math.abs(diff) < 0.01 ? 'الصندوق مطابق ✔' : diff > 0 ? `زيادة في الصندوق: ${fmt(diff)}` : `عجز في الصندوق: ${fmt(Math.abs(diff))}`)
+    : 'تقرير X — الوردية ما زالت مفتوحة';
+  const moves = (sm.movements || []).map((m) => row(`${escapeHtml(m.type)}: ${escapeHtml(m.reason)}`, `${m.type === 'سحب' ? '-' : '+'}${fmt(m.amount)}`)).join('');
+  const cashiers = (sm.by_cashier || []).map((c) => row(`${escapeHtml(c.user_name)} (${c.count})`, fmt(c.total))).join('');
+  return `
+    <div class="receipt-center">
+      <div class="receipt-store">${escapeHtml((settings && settings.store_name) || 'Spardex Cashier Pro')}</div>
+    </div>
+    <div class="z-title">${shift.status === 'مغلقة' ? 'تقرير Z — إغلاق وردية' : 'تقرير X — وردية حالية'}</div>
+    <div class="z-sub">وردية #${shift.id} • ${escapeHtml(shift.terminal_name || '-')}</div>
+    <div class="z-section">
+      ${row('فتح بواسطة:', escapeHtml(shift.opened_by || '-'))}
+      ${row('وقت الفتح:', escapeHtml(shift.opened_at || '-'))}
+      ${shift.closed_at ? row('أُغلق بواسطة:', escapeHtml(shift.closed_by || '-')) : ''}
+      ${shift.closed_at ? row('وقت الإغلاق:', escapeHtml(shift.closed_at)) : ''}
+    </div>
+    <div class="z-section">
+      <div class="z-section-title">المبيعات</div>
+      ${row(`مبيعات نقدية (${sm.cash_count || 0} فاتورة):`, fmt(sm.cash_sales))}
+      ${row(`مبيعات بطاقة (${sm.card_count || 0} فاتورة):`, fmt(sm.card_sales))}
+      ${row('إجمالي المبيعات:', fmt(sm.total_sales), 'strong')}
+      ${Number(sm.discounts) > 0 ? row('الخصومات الممنوحة:', fmt(sm.discounts)) : ''}
+      ${Number(sm.refunds_count) > 0 ? row(`المرتجعات (${sm.refunds_count}):`, `-${fmt(Number(sm.cash_refunds) + Number(sm.card_refunds))}`) : ''}
+      ${row('صافي المبيعات:', fmt(sm.net_sales), 'strong')}
+    </div>
+    <div class="z-section">
+      <div class="z-section-title">حركة الصندوق (النقد)</div>
+      ${row('المبلغ الافتتاحي:', fmt(sm.opening_cash))}
+      ${row('+ مبيعات نقدية:', fmt(sm.cash_sales))}
+      ${Number(sm.cash_refunds) > 0 ? row('− مرتجعات نقدية:', fmt(sm.cash_refunds)) : ''}
+      ${Number(sm.deposits) > 0 ? row('+ إيداعات:', fmt(sm.deposits)) : ''}
+      ${Number(sm.withdrawals) > 0 ? row('− سحوبات:', fmt(sm.withdrawals)) : ''}
+      ${moves}
+      ${row('النقد المتوقع في الصندوق:', fmt(sm.expected_cash), 'strong')}
+      ${shift.status === 'مغلقة' ? row('النقد الفعلي (الجرد):', fmt(shift.counted_cash), 'strong') : ''}
+    </div>
+    <div class="z-diff">${diffText}</div>
+    ${cashiers ? `<div class="z-section"><div class="z-section-title">حسب الكاشير</div>${cashiers}</div>` : ''}
+    ${shift.notes ? `<div class="z-section">ملاحظات: ${escapeHtml(shift.notes)}</div>` : ''}
+    <div class="z-sign"><span>توقيع الكاشير: ..........</span><span>توقيع المدير: ..........</span></div>
+    <div class="receipt-footer-text">طُبع: ${escapeHtml(new Date().toLocaleString('en-GB'))}<br/>Spardex Cashier Pro • Spardex Lab LLC</div>
+  `;
+}
+
+// Print any document: silent if enabled, otherwise show it in the print modal
+async function printOrPreview(innerHtml, title) {
+  if (silentPrintingEnabled()) {
+    const r = await printSilently(innerHtml);
+    if (r.ok) { showToast('تم إرسال التقرير للطابعة ✔', 'success'); return; }
+    showToast(`تعذّرت الطباعة المباشرة: ${r.error}`, 'error');
+  }
+  document.getElementById('receiptPrintArea').innerHTML = innerHtml;
+  const t = document.querySelector('#receiptModal .modal-title');
+  if (t) t.textContent = title || 'طباعة';
+  openModal('receiptModal');
 }

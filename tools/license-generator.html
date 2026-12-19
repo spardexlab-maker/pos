@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8" />
+<title>Spardex Lab — مولّد تراخيص Spardex Cashier Pro</title>
+<style>
+  body { font-family: 'Segoe UI', Tahoma, sans-serif; background: #090C12; color: #E5E7EB; margin: 0; padding: 30px; }
+  .card { max-width: 720px; margin: 0 auto; background: #111827; border: 1px solid #1F2937; border-radius: 16px; padding: 24px; }
+  h1 { margin: 0 0 4px; font-size: 22px; color: #38BDF8; }
+  p.sub { margin: 0 0 20px; color: #9CA3AF; font-size: 13px; }
+  label { display: block; font-weight: 700; margin: 14px 0 6px; font-size: 14px; }
+  input, textarea, select { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 10px; border: 1px solid #374151; background: #0B1220; color: #fff; font-size: 15px; }
+  textarea { font-family: Consolas, monospace; font-size: 12px; direction: ltr; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  button { margin-top: 18px; width: 100%; padding: 13px; border: 0; border-radius: 12px; background: linear-gradient(90deg, #0070FC, #6366F1); color: #fff; font-size: 16px; font-weight: 800; cursor: pointer; }
+  button.secondary { background: #1F2937; margin-top: 8px; }
+  .warn { background: rgba(239,68,68,.12); color: #FCA5A5; border: 1px solid rgba(239,68,68,.35); padding: 10px 12px; border-radius: 10px; font-size: 13px; margin-bottom: 10px; }
+  .ok { color: #34D399; font-weight: 700; }
+  .err { color: #F87171; font-weight: 700; }
+  #status { margin-top: 10px; min-height: 20px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>مولّد مفاتيح الترخيص</h1>
+  <p class="sub">Spardex Cashier Pro — للاستخدام الداخلي لشركة Spardex Lab LLC فقط. يعمل بالكامل على هذا الجهاز بدون إنترنت (Chrome أو Edge حديث).</p>
+  <div class="warn">⚠ ملف المفتاح الخاص (PRIVATE.pem) سرّي جداً: من يملكه يستطيع إصدار تراخيص. لا ترسله لأحد ولا ترفعه على GitHub، واحتفظ بنسخة احتياطية منه.</div>
+
+  <label>1) ملف المفتاح الخاص (spardex-license-PRIVATE.pem)</label>
+  <input type="file" id="keyFile" accept=".pem" />
+
+  <label>2) رقم جهاز الزبون (Machine ID)</label>
+  <input type="text" id="mid" dir="ltr" placeholder="XXXX-XXXX-XXXX-XXXX" style="text-align:center; letter-spacing:2px; font-weight:800;" />
+
+  <label>3) اسم الزبون / المتجر</label>
+  <input type="text" id="name" placeholder="مثال: سوبرماركت النور - البصرة" />
+
+  <div class="row">
+    <div>
+      <label>عدد أجهزة الكاشير</label>
+      <input type="number" id="terminals" min="1" max="50" value="2" />
+    </div>
+    <div>
+      <label>المدة</label>
+      <select id="duration">
+        <option value="0">دائم (بدون انتهاء)</option>
+        <option value="365">سنة</option>
+        <option value="180">6 أشهر</option>
+        <option value="90">3 أشهر</option>
+        <option value="30">شهر</option>
+      </select>
+    </div>
+  </div>
+
+  <button id="gen">إصدار المفتاح</button>
+  <div id="status"></div>
+  <label>المفتاح (انسخه وأرسله للزبون)</label>
+  <textarea id="out" rows="5" readonly></textarea>
+  <button class="secondary" id="copy">نسخ المفتاح</button>
+</div>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const b64url = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const pad = (n) => String(n).padStart(2, '0');
+  const day = (offset) => { const d = new Date(Date.now() + offset * 86400000); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+  const setStatus = (msg, ok) => { $('status').innerHTML = `<span class="${ok ? 'ok' : 'err'}">${msg}</span>`; };
+
+  async function loadPrivateKey() {
+    const f = $('keyFile').files[0];
+    if (!f) throw new Error('اختر ملف المفتاح الخاص أولاً');
+    const pem = await f.text();
+    if (!pem.includes('BEGIN PRIVATE KEY')) throw new Error('هذا ليس ملف المفتاح الخاص الصحيح');
+    const b64 = pem.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '');
+    const der = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    try {
+      return await crypto.subtle.importKey('pkcs8', der, { name: 'Ed25519' }, false, ['sign']);
+    } catch (e) {
+      throw new Error('المتصفح لا يدعم Ed25519 — استخدم أحدث Chrome أو Edge (' + e.message + ')');
+    }
+  }
+
+  $('gen').addEventListener('click', async () => {
+    try {
+      const mid = $('mid').value.trim().toUpperCase();
+      if (!/^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/.test(mid)) throw new Error('رقم الجهاز غير صحيح. الصيغة: XXXX-XXXX-XXXX-XXXX');
+      const name = $('name').value.trim();
+      if (!name) throw new Error('اكتب اسم الزبون / المتجر');
+      const days = Number($('duration').value);
+      const payload = { v: 1, mid, name, terminals: Math.max(1, Number($('terminals').value) || 2), exp: days ? day(days) : null, iat: day(0) };
+      const key = await loadPrivateKey();
+      const body = 'SPX1.' + b64url(new TextEncoder().encode(JSON.stringify(payload)));
+      const sig = new Uint8Array(await crypto.subtle.sign({ name: 'Ed25519' }, key, new TextEncoder().encode(body)));
+      $('out').value = body + '.' + b64url(sig);
+      setStatus(`تم إصدار المفتاح ✔ — ${name} • ${payload.terminals} أجهزة • ${payload.exp ? 'ينتهي ' + payload.exp : 'دائم'}`, true);
+    } catch (e) {
+      $('out').value = '';
+      setStatus(e.message, false);
+    }
+  });
+
+  $('copy').addEventListener('click', async () => {
+    if (!$('out').value) return;
+    try { await navigator.clipboard.writeText($('out').value); } catch { $('out').select(); document.execCommand('copy'); }
+    setStatus('تم نسخ المفتاح', true);
+  });
+</script>
+</body>
+</html>

@@ -13,3 +13,8 @@ npm-debug.log*
 .DS_Store
 Thumbs.db
 .env
+
+# License signing keys — NEVER commit
+keys/
+*PRIVATE*.pem
+*private*.pem

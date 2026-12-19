@@ -9,6 +9,7 @@ process.env.SUPER_POS_DATA_DIR = path.join(app.getPath('appData'), 'super-pos', 
 
 const terminalConfig = require('./config');
 const discovery = require('./discovery');
+const printing = require('./printing');
 
 // Only one copy of the program per computer (a second copy would fight over the server port)
 if (!app.requestSingleInstanceLock()) {
@@ -241,8 +242,36 @@ ipcMain.on('app:info', (e) => {
     terminalName: config ? config.terminalName : '',
     serverHost: config ? (config.mode === 'server' ? '127.0.0.1' : config.serverHost) : '',
     port: config ? config.port : terminalConfig.DEFAULT_PORT,
-    hostName: os.hostname()
+    hostName: os.hostname(),
+    printer: config ? config.printer : terminalConfig.normalizePrinter({})
   };
+});
+
+// ==================== PRINTING ====================
+ipcMain.handle('print:listPrinters', async () => {
+  if (!mainWindow) return [];
+  try {
+    const list = await mainWindow.webContents.getPrintersAsync();
+    return list.map((p) => ({ name: p.name, displayName: p.displayName || p.name, isDefault: Boolean(p.isDefault) }));
+  } catch {
+    return [];
+  }
+});
+
+ipcMain.handle('print:saveSettings', (_e, printer) => {
+  if (!config) return { ok: false, error: 'اضبط دور الجهاز أولاً' };
+  config = terminalConfig.save({ ...config, printer });
+  return { ok: true, printer: config.printer };
+});
+
+ipcMain.handle('print:html', async (_e, html, overrides = {}) => {
+  const p = { ...(config ? config.printer : {}), ...overrides };
+  return printing.printHtml(String(html || ''), { printerName: p.name, paperWidth: p.paperWidth, copies: p.copies });
+});
+
+ipcMain.handle('print:openDrawer', async () => {
+  const p = config ? config.printer : {};
+  return printing.openCashDrawer(p.name);
 });
 
 ipcMain.handle('dialog:selectFolder', async () => {
@@ -271,7 +300,7 @@ ipcMain.handle('net:testServer', async (_e, host, port) =>
 
 ipcMain.handle('net:saveConfig', async (_e, newCfg, opts = {}) => {
   try {
-    const saved = terminalConfig.save(newCfg);
+    const saved = terminalConfig.save({ ...newCfg, printer: config ? config.printer : undefined });
     if (opts.firewall && saved.mode === 'server' && process.platform === 'win32') {
       config = saved;
       await addFirewallRule();

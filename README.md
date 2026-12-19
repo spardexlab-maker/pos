@@ -1,4 +1,4 @@
-# Spardex Cashier Pro (v2.3.0)
+# Spardex Cashier Pro (v2.4.0)
 
 نظام نقاط بيع وكاشير متكامل لسطح المكتب (Windows) يعمل **100% أوفلاين بدون إنترنت** بقاعدة بيانات SQLite محلية، من تطوير شركة **Spardex Lab LLC** — *برمجيات تُبنى بعناية*.
 
@@ -10,14 +10,19 @@
 
 ## تحميل البرنامج (Windows)
 من صفحة **[Releases](https://github.com/spardexlab-maker/pos/releases)**:
-- `Spardex Cashier Pro Setup 2.3.0.exe` — ملف التنصيب (موصى به).
-- `Spardex Cashier Pro 2.3.0 Portable.exe` — نسخة محمولة بدون تنصيب.
+- `Spardex Cashier Pro Setup 2.4.0.exe` — ملف التنصيب (موصى به).
+- `Spardex Cashier Pro 2.4.0 Portable.exe` — نسخة محمولة بدون تنصيب.
 
 📘 **دليل التنصيب والربط بين جهازين خطوة بخطوة:** [docs/دليل-التنصيب-والربط.md](docs/دليل-التنصيب-والربط.md)
 
 ---
 
-## الجديد في v2.3.0 — عدة أجهزة كاشير تبيع بنفس الوقت
+## الجديد في v2.4.0
+- **طباعة مباشرة صامتة (Silent Print):** F9 يحفظ ويطبع فوراً على الطابعة الحرارية بدون نافذة (80/58 ملم، نسخ متعددة) + **فتح درج النقود** تلقائياً (ESC/POS). إعدادات مستقلة لكل جهاز.
+- **الورديات وتقرير Z:** فتح وردية بمبلغ افتتاحي، إيداع/سحب نقدي، تقرير X حي، إغلاق بجرد الصندوق (زيادة/عجز) وطباعة تقرير Z، وتبويب "الورديات" في التقارير.
+- **نظام ترخيص مربوط بالجهاز:** 14 يوم تجريبي، تفعيل بمفتاح موقّع (Ed25519) مربوط برقم الجهاز الرئيسي ويحدد عدد أجهزة الكاشير. مولّد المفاتيح: `tools/license-generator.html` (المفتاح الخاص لا يُرفع للمستودع أبداً).
+
+## v2.3.0 — عدة أجهزة كاشير تبيع بنفس الوقت
 - **جهاز رئيسي (سيرفر) + أجهزة كاشير فرعية** على الشبكة المحلية (راوتر/سويچ) بدون إنترنت.
 - شاشة إعداد عند أول تشغيل + **بحث تلقائي** عن الجهاز الرئيسي في الشبكة.
 - **مزامنة فورية**: أي بيعة/مرتجع/تعديل منتج يظهر على كل الأجهزة خلال أقل من ثانية.
@@ -87,8 +92,8 @@ SUPER_POS_DATA_DIR=/path/to/dir npm run seed
 
 ### بناء ملفات ويندوز (`.exe`)
 ```bash
-npm run build:installer   # dist/Spardex Cashier Pro Setup 2.3.0.exe
-npm run build:portable    # dist/Spardex Cashier Pro 2.3.0 Portable.exe
+npm run build:installer   # dist/Spardex Cashier Pro Setup 2.4.0.exe
+npm run build:portable    # dist/Spardex Cashier Pro 2.4.0 Portable.exe
 npm run build:all         # الاثنين معاً
 ```
 > البناء يتم تلقائياً أيضاً عبر **GitHub Actions** (`.github/workflows/build-windows.yml`) على جهاز ويندوز عند كل `push`، ويُنشر الملفان في صفحة Releases.

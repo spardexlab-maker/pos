@@ -11,6 +11,19 @@ function configPath() {
   return path.join(process.env.SUPER_POS_DATA_DIR, 'terminal-config.json');
 }
 
+// Receipt printer settings are per computer (each cashier has its own printer)
+function normalizePrinter(p) {
+  p = p || {};
+  return {
+    silent: p.silent === true,                 // print directly without the print dialog
+    name: String(p.name || ''),                // Windows printer name ('' = default printer)
+    paperWidth: Number(p.paperWidth) === 58 ? 58 : 80,
+    copies: Math.min(3, Math.max(1, Number(p.copies) || 1)),
+    autoPrint: p.autoPrint !== false,          // print automatically after each sale (F9)
+    openDrawer: p.openDrawer === true          // kick the cash drawer after cash sales
+  };
+}
+
 function normalize(cfg) {
   const mode = cfg && (cfg.mode === 'client' ? 'client' : cfg.mode === 'server' ? 'server' : null);
   if (!mode) return null;
@@ -20,7 +33,8 @@ function normalize(cfg) {
     terminalName: String(cfg.terminalName || (mode === 'server' ? 'الكاشير الرئيسي' : 'كاشير 2')).trim().slice(0, 40),
     serverHost: String(cfg.serverHost || '').trim(),
     serverHostName: String(cfg.serverHostName || '').trim(),
-    port: Number.isInteger(port) && port > 0 && port < 65536 ? port : DEFAULT_PORT
+    port: Number.isInteger(port) && port > 0 && port < 65536 ? port : DEFAULT_PORT,
+    printer: normalizePrinter(cfg.printer)
   };
 }
 
@@ -41,4 +55,4 @@ function save(cfg) {
   return clean;
 }
 
-module.exports = { DEFAULT_PORT, DISCOVERY_PORT, load, save, normalize, configPath };
+module.exports = { DEFAULT_PORT, DISCOVERY_PORT, load, save, normalize, normalizePrinter, configPath };

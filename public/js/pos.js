@@ -616,8 +616,17 @@ document.addEventListener('DOMContentLoaded', () => {
       renderPosTabsBar();
       applyStockUpdates(res.stock_updates || []);
       if (typeof refreshAlerts === 'function') refreshAlerts();
-      openReceiptModal(res.sale, res.items, res.settings);
       showToast(`تم حفظ الفاتورة #${res.sale.invoice_number}`, 'success');
+      openDrawerIfEnabled(res.sale.payment_method);
+      const prn = getPrinterSettings();
+      let printed = false;
+      if (silentPrintingEnabled() && prn.autoPrint) {
+        const pr = await printSilently(renderReceiptHtml(res.sale, res.items, res.settings));
+        printed = pr.ok;
+        if (!pr.ok) showToast(`تعذّرت الطباعة المباشرة: ${pr.error}`, 'error');
+      }
+      if (!printed) openReceiptModal(res.sale, res.items, res.settings);
+      if (typeof refreshShiftChip === 'function') refreshShiftChip();
     } catch (err) {
       playBeep('error');
       showAlert(err.network

@@ -199,6 +199,35 @@ function initDatabase() {
       created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
     );
 
+    CREATE TABLE IF NOT EXISTS shifts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      terminal_name TEXT NOT NULL DEFAULT '',
+      opened_by_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      opened_by TEXT NOT NULL DEFAULT '',
+      opened_at TEXT NOT NULL,
+      opening_cash REAL NOT NULL DEFAULT 0,
+      closed_by_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      closed_by TEXT NOT NULL DEFAULT '',
+      closed_at TEXT,
+      expected_cash REAL,
+      counted_cash REAL,
+      difference REAL,
+      summary_json TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'مفتوحة'
+    );
+
+    CREATE TABLE IF NOT EXISTS cash_movements (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      shift_id INTEGER NOT NULL REFERENCES shifts(id) ON DELETE CASCADE,
+      type TEXT NOT NULL,
+      amount REAL NOT NULL DEFAULT 0,
+      reason TEXT NOT NULL DEFAULT '',
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      user_name TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
     CREATE TABLE IF NOT EXISTS sessions (
       token TEXT PRIMARY KEY,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -222,6 +251,12 @@ function initDatabase() {
   conn.exec('CREATE INDEX IF NOT EXISTS idx_sale_items_sale_id ON sale_items(sale_id);');
   conn.exec('CREATE INDEX IF NOT EXISTS idx_stock_movements_product ON stock_movements(product_id);');
   conn.exec("DELETE FROM sessions WHERE last_seen < datetime('now', 'localtime', '-30 days');");
+  // v2.4.0 — shifts (Z report)
+  ensureColumn(conn, 'sales', 'shift_id', 'INTEGER');
+  ensureColumn(conn, 'sales_returns', 'shift_id', 'INTEGER');
+  conn.exec('CREATE INDEX IF NOT EXISTS idx_sales_shift ON sales(shift_id);');
+  conn.exec('CREATE INDEX IF NOT EXISTS idx_returns_shift ON sales_returns(shift_id);');
+  conn.exec("CREATE INDEX IF NOT EXISTS idx_shifts_open ON shifts(terminal_name, status);");
 
   // Default settings
   const defaultSettings = {
@@ -236,7 +271,10 @@ function initDatabase() {
     expiry_alert_days: '30',
     auto_backup_enabled: 'true',
     backup_path: BACKUPS_DIR,
-    last_auto_backup: ''
+    last_auto_backup: '',
+    // License / trial (v2.4.0): trial starts the first time this database is created
+    trial_started: new Date().toISOString().slice(0, 10),
+    license_key: ''
   };
 
   const insertSetting = conn.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');

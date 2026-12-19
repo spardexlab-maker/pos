@@ -51,6 +51,7 @@
         <button type="submit" id="loginSubmitBtn" class="btn btn-primary btn-block btn-lg">تسجيل الدخول</button>
       </form>
       <div class="login-terminal-info" id="loginTerminalInfo"></div>
+      <button type="button" id="loginLicenseBanner" class="license-banner hidden"></button>
     </div>
     <div class="login-footer">
       <div>تطوير شركة <strong>Spardex Lab LLC</strong> &copy; 2026 — برمجيات تُبنى بعناية</div>
@@ -126,6 +127,11 @@
             <span class="live-dot"></span>
             <span id="liveStatusText">جارٍ الاتصال...</span>
           </div>
+          <button type="button" id="licenseChip" class="license-chip hidden" title="حالة ترخيص البرنامج"></button>
+          <button type="button" id="shiftChipBtn" class="shift-chip hidden" title="الوردية وتقرير Z">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/></svg>
+            <span id="shiftChipText">الوردية</span>
+          </button>
           <div id="topbarClock" class="topbar-clock" dir="ltr">--:--</div>
           <button id="darkModeToggle" class="icon-btn" title="الوضع الليلي / النهاري">
             <svg id="darkIconMoon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
@@ -298,6 +304,7 @@
           <button class="tab-btn" data-tab="inventory">المخزون</button>
           <button class="tab-btn" data-tab="invoices">الفواتير والمرتجعات</button>
           <button class="tab-btn" data-tab="expenses">المصاريف</button>
+          <button class="tab-btn" data-tab="shifts">الورديات (Z)</button>
           <button class="tab-btn" data-tab="activity">سجل النشاط</button>
         </div>
 
@@ -405,6 +412,21 @@
           </div>
         </div>
 
+        <div id="rep-tab-shifts" class="rep-tab-pane hidden">
+          <div class="card" style="padding:16px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; gap:8px; flex-wrap:wrap;">
+              <h3>الورديات وتقارير الإغلاق (Z)</h3>
+              <span class="muted-note">حسب تاريخ الفتح ضمن الفترة المحددة أعلاه</span>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>#</th><th>الجهاز</th><th>فُتحت</th><th>أُغلقت</th><th>المبيعات</th><th>النقد المتوقع</th><th>الجرد الفعلي</th><th>الفرق</th><th>الحالة</th><th>إجراءات</th></tr></thead>
+                <tbody id="repShiftsBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
         <div id="rep-tab-activity" class="rep-tab-pane hidden">
           <div class="card" style="padding:16px;">
             <h3 style="margin-bottom:12px;">سجل نشاط المستخدمين</h3>
@@ -501,6 +523,8 @@
           <button class="tab-btn active" data-stab="general">عام والعملة</button>
           <button class="tab-btn" data-stab="backup">النسخ الاحتياطي</button>
           <button class="tab-btn" data-stab="network">الشبكة والأجهزة</button>
+          <button class="tab-btn" data-stab="printer">الطابعة</button>
+          <button class="tab-btn" data-stab="license">الترخيص</button>
         </div>
 
         <div id="stab-general">
@@ -642,6 +666,52 @@
                 <tbody id="netTerminalsBody"></tbody>
               </table>
             </div>
+          </div>
+        </div>
+
+        <div id="stab-printer" class="hidden">
+          <div class="card" style="max-width:760px; margin:0 auto; padding:18px;">
+            <h3 style="margin-bottom:6px;">الطباعة المباشرة (الصامتة) على الطابعة الحرارية</h3>
+            <p class="net-hint" style="margin-bottom:14px;">عند التفعيل تُطبع الفاتورة فور الضغط على <strong>F9</strong> بدون نافذة طباعة. هذه الإعدادات خاصة بهذا الجهاز فقط (كل كاشير يختار طابعته).</p>
+            <div id="printerDesktopOnly" class="alert-box hidden">الطباعة المباشرة متاحة فقط داخل برنامج سطح المكتب على ويندوز. في المتصفح تظهر نافذة الطباعة العادية.</div>
+            <div id="printerForm">
+              <div class="form-group">
+                <label>الطابعة</label>
+                <div style="display:flex; gap:8px;">
+                  <select id="prnName" class="form-control"></select>
+                  <button type="button" id="prnRefreshBtn" class="btn btn-outline">تحديث</button>
+                </div>
+              </div>
+              <div class="form-row" style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+                <div class="form-group">
+                  <label>عرض الورق</label>
+                  <select id="prnPaper" class="form-control">
+                    <option value="80">80 ملم (Xprinter XP-Q260)</option>
+                    <option value="58">58 ملم</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label>عدد النسخ</label>
+                  <select id="prnCopies" class="form-control"><option value="1">1</option><option value="2">2</option><option value="3">3</option></select>
+                </div>
+              </div>
+              <label class="checkbox-row"><input type="checkbox" id="prnSilent" /> <span>تفعيل الطباعة المباشرة بدون نافذة (صامتة)</span></label>
+              <label class="checkbox-row"><input type="checkbox" id="prnAuto" /> <span>طباعة الفاتورة تلقائياً بعد كل عملية بيع</span></label>
+              <label class="checkbox-row"><input type="checkbox" id="prnDrawer" /> <span>فتح درج النقود تلقائياً عند البيع النقدي (الدرج موصول بمنفذ RJ11 في الطابعة)</span></label>
+              <div style="display:flex; gap:8px; margin-top:14px; flex-wrap:wrap;">
+                <button type="button" id="prnSaveBtn" class="btn btn-primary">حفظ إعدادات الطابعة</button>
+                <button type="button" id="prnTestBtn" class="btn btn-dark">طباعة تجريبية</button>
+                <button type="button" id="prnDrawerBtn" class="btn btn-outline">تجربة فتح الدرج</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="stab-license" class="hidden">
+          <div class="card" style="max-width:760px; margin:0 auto; padding:18px;">
+            <h3 style="margin-bottom:12px;">ترخيص البرنامج</h3>
+            <div id="licenseSettingsBox"></div>
+            <button type="button" id="licenseOpenBtn" class="btn btn-primary" style="margin-top:12px;">إدخال / تغيير مفتاح الترخيص</button>
           </div>
         </div>
       </section>
@@ -920,6 +990,44 @@
     </div>
   </div>
 
+  <!-- Shift Modal (X/Z report) -->
+  <div id="shiftModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <span class="modal-title" id="shiftModalTitle">الوردية</span>
+        <button class="modal-close" data-close="shiftModal">&times;</button>
+      </div>
+      <div class="modal-body" id="shiftModalBody"></div>
+    </div>
+  </div>
+
+  <!-- License Modal (available before login) -->
+  <div id="licenseModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <span class="modal-title">تفعيل ترخيص Spardex Cashier Pro</span>
+        <button class="modal-close" data-close="licenseModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div id="licenseStatusBox" class="license-status-box"></div>
+        <div class="form-group">
+          <label>رقم الجهاز (Machine ID) — أرسله إلى Spardex Lab للحصول على المفتاح</label>
+          <div style="display:flex; gap:8px;">
+            <input type="text" id="licenseMachineId" class="form-control" dir="ltr" readonly style="font-weight:800; letter-spacing:1px; text-align:center;" />
+            <button type="button" id="licenseCopyBtn" class="btn btn-outline">نسخ</button>
+          </div>
+        </div>
+        <a id="licenseWhatsappLink" class="btn btn-success btn-block" target="_blank" href="https://wa.me/9647883173489">طلب مفتاح التفعيل عبر واتساب</a>
+        <div class="form-group" style="margin-top:14px;">
+          <label>مفتاح الترخيص</label>
+          <textarea id="licenseKeyInput" class="form-control" dir="ltr" rows="4" placeholder="SPX1...." style="font-family:monospace; font-size:12px;"></textarea>
+        </div>
+        <button type="button" id="licenseActivateBtn" class="btn btn-primary btn-block btn-lg">تفعيل</button>
+        <p class="net-hint" style="margin-top:10px;">يتم التفعيل على الجهاز الرئيسي (السيرفر) ويشمل جميع أجهزة الكاشير المرتبطة به.</p>
+      </div>
+    </div>
+  </div>
+
   <!-- Invoice Details Modal -->
   <div id="invoiceDetailsModal" class="modal-backdrop hidden">
     <div class="modal">
@@ -1120,6 +1228,8 @@
   <script src="/js/reports.js"></script>
   <script src="/js/users.js"></script>
   <script src="/js/settings.js"></script>
+  <script src="/js/shifts.js"></script>
+  <script src="/js/license.js"></script>
   <script src="/js/live.js"></script>
 </body>
 </html>
