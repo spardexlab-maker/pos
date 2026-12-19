@@ -5,9 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Spardex Cashier Pro — Spardex Lab LLC</title>
   <link rel="icon" type="image/svg+xml" href="/assets/logo.svg" />
+  <!-- All assets are bundled locally: works 100% offline (no internet needed) -->
+  <link rel="stylesheet" href="/vendor/cairo.css" />
   <link rel="stylesheet" href="/css/style.css" />
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"></script>
+  <script src="/vendor/chart.umd.min.js"></script>
+  <script src="/vendor/JsBarcode.all.min.js"></script>
 </head>
 <body>
 
@@ -36,18 +38,19 @@
       <form id="loginForm">
         <div class="form-group">
           <label for="loginUsername">اسم المستخدم</label>
-          <input type="text" id="loginUsername" class="form-control" value="admin" required autocomplete="username" />
+          <input type="text" id="loginUsername" class="form-control" required autocomplete="username" placeholder="اسم المستخدم" />
         </div>
         <div class="form-group">
           <label for="loginPassword">كلمة المرور</label>
-          <input type="password" id="loginPassword" class="form-control" value="123456" required autocomplete="current-password" />
+          <input type="password" id="loginPassword" class="form-control" required autocomplete="current-password" placeholder="••••••" />
         </div>
         <label class="checkbox-row">
           <input type="checkbox" id="rememberLogin" checked />
           <span>تذكر بيانات الدخول</span>
         </label>
-        <button type="submit" class="btn btn-primary btn-block btn-lg">تسجيل الدخول</button>
+        <button type="submit" id="loginSubmitBtn" class="btn btn-primary btn-block btn-lg">تسجيل الدخول</button>
       </form>
+      <div class="login-terminal-info" id="loginTerminalInfo"></div>
     </div>
     <div class="login-footer">
       <div>تطوير شركة <strong>Spardex Lab LLC</strong> &copy; 2026 — برمجيات تُبنى بعناية</div>
@@ -119,6 +122,11 @@
           <span class="kbd-pill">F9 دفع وطباعة</span>
         </div>
         <div class="topbar-actions">
+          <div id="liveStatusChip" class="live-chip" title="حالة الاتصال بالجهاز الرئيسي">
+            <span class="live-dot"></span>
+            <span id="liveStatusText">جارٍ الاتصال...</span>
+          </div>
+          <div id="topbarClock" class="topbar-clock" dir="ltr">--:--</div>
           <button id="darkModeToggle" class="icon-btn" title="الوضع الليلي / النهاري">
             <svg id="darkIconMoon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
             <svg id="darkIconSun" class="hidden" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
@@ -130,6 +138,12 @@
           <div id="notifDropdown" class="notif-dropdown hidden"></div>
         </div>
       </header>
+
+      <!-- Connection lost banner (multi-terminal) -->
+      <div id="offlineBanner" class="offline-banner hidden">
+        <strong>⚠ انقطع الاتصال بالجهاز الرئيسي (السيرفر)</strong>
+        <span>يتم إعادة المحاولة تلقائياً... الفواتير المفتوحة محفوظة ولن تضيع. تأكد أن الجهاز الرئيسي يعمل وكيبل الشبكة متصل.</span>
+      </div>
 
       <!-- ==================== VIEW 1: POS ==================== -->
       <section id="view-pos" class="view-section">
@@ -190,10 +204,10 @@
                 </div>
               </div>
 
-              <div style="margin-bottom:8px;">
-                <button type="button" id="holdCartBtn" class="btn btn-warning btn-block">+ تعليق وفتح فاتورة جديدة (F4)</button>
+              <div class="cart-actions-row">
+                <button type="button" id="holdCartBtn" class="btn btn-warning" title="تعليق الفاتورة وفتح فاتورة جديدة">تعليق (F4)</button>
+                <button type="button" id="checkoutBtn" class="btn btn-success btn-lg">دفع وطباعة (F9)</button>
               </div>
-              <button type="button" id="checkoutBtn" class="btn btn-success btn-block btn-lg">دفع وطباعة (F9)</button>
             </div>
           </div>
         </div>
@@ -363,7 +377,7 @@
             <h3 style="margin-bottom:12px;">سجل الفواتير والمرتجعات</h3>
             <div class="table-wrap">
               <table>
-                <thead><tr><th>رقم الفاتورة</th><th>التاريخ</th><th>العميل</th><th>الكاشير</th><th>الدفع</th><th>الحالة</th><th>المبلغ</th><th>التفاصيل</th></tr></thead>
+                <thead><tr><th>رقم الفاتورة</th><th>التاريخ</th><th>العميل</th><th>الكاشير / الجهاز</th><th>الدفع</th><th>الحالة</th><th>المبلغ</th><th>التفاصيل</th></tr></thead>
                 <tbody id="repInvoicesBody"></tbody>
               </table>
             </div>
@@ -486,6 +500,7 @@
         <div class="settings-tabs">
           <button class="tab-btn active" data-stab="general">عام والعملة</button>
           <button class="tab-btn" data-stab="backup">النسخ الاحتياطي</button>
+          <button class="tab-btn" data-stab="network">الشبكة والأجهزة</button>
         </div>
 
         <div id="stab-general">
@@ -580,12 +595,51 @@
             </div>
           </div>
 
+          <div id="clientBackupNote" class="card info-note hidden">
+            هذا الجهاز <strong>جهاز كاشير فرعي</strong>. قاعدة البيانات والنسخ الاحتياطية محفوظة على <strong>الجهاز الرئيسي (السيرفر)</strong>،
+            ومسار الحفظ أدناه هو مسار على الجهاز الرئيسي.
+          </div>
           <div class="card" style="max-width:880px; margin:0 auto; padding:16px;">
             <h3 style="margin-bottom:12px;">سجل العمليات</h3>
             <div class="table-wrap">
               <table>
                 <thead><tr><th>التاريخ</th><th>النوع</th><th>الحجم</th><th>الحالة</th><th>إجراءات</th></tr></thead>
                 <tbody id="backupsTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+        <div id="stab-network" class="hidden">
+          <div class="network-grid">
+            <div class="card network-card">
+              <h3>هذا الجهاز</h3>
+              <div class="net-row"><span>نوع الجهاز:</span><strong id="netMode">-</strong></div>
+              <div class="net-row"><span>اسم الجهاز:</span><strong id="netTerminalName">-</strong></div>
+              <div class="net-row"><span>عنوان السيرفر المتصل به:</span><strong id="netServerUrl" dir="ltr">-</strong></div>
+              <div class="net-row"><span>إصدار البرنامج:</span><strong id="netVersion" dir="ltr">-</strong></div>
+              <div class="network-actions">
+                <button type="button" id="netOpenSetupBtn" class="btn btn-primary btn-block">تغيير إعدادات الربط (رئيسي / فرعي)</button>
+                <button type="button" id="netFirewallBtn" class="btn btn-dark btn-block">السماح بالبرنامج في جدار حماية ويندوز</button>
+              </div>
+              <p class="net-hint" id="netDesktopHint"></p>
+            </div>
+            <div class="card network-card">
+              <h3>الجهاز الرئيسي (السيرفر)</h3>
+              <div class="net-row"><span>اسم الكمبيوتر:</span><strong id="netHostName" dir="ltr">-</strong></div>
+              <div class="net-row"><span>المنفذ (Port):</span><strong id="netPort" dir="ltr">-</strong></div>
+              <div class="net-row" style="align-items:flex-start;"><span>عناوين IP على الشبكة:</span><div id="netAddresses" dir="ltr" class="net-addr-list">-</div></div>
+              <p class="net-hint">اكتب أحد هذه العناوين في الجهاز الفرعي إذا لم يجده البحث التلقائي.</p>
+            </div>
+          </div>
+          <div class="card" style="max-width:980px; margin:0 auto 16px; padding:16px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+              <h3>الأجهزة المتصلة الآن</h3>
+              <button type="button" id="netRefreshBtn" class="btn btn-outline btn-sm">تحديث</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>الجهاز</th><th>المستخدم</th><th>عنوان IP</th><th>متصل منذ</th></tr></thead>
+                <tbody id="netTerminalsBody"></tbody>
               </table>
             </div>
           </div>
@@ -1066,5 +1120,6 @@
   <script src="/js/reports.js"></script>
   <script src="/js/users.js"></script>
   <script src="/js/settings.js"></script>
+  <script src="/js/live.js"></script>
 </body>
 </html>

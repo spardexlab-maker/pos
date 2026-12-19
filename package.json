@@ -1,6 +1,6 @@
 {
   "name": "spardex-cashier-pro",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "Spardex Cashier Pro — نظام الكاشير ونقاط البيع الاحترافي من شركة Spardex Lab LLC",
   "author": "Spardex Lab LLC <info@spardexlab.site>",
   "homepage": "https://www.spardexlab.site/",
@@ -8,8 +8,11 @@
   "scripts": {
     "start": "electron .",
     "server": "node server.js",
+    "seed": "node scripts/seed-iraq-10000.js",
     "build:exe": "electron-builder --win dir",
-    "build:installer": "electron-builder --win nsis"
+    "build:installer": "electron-builder --win nsis --x64",
+    "build:portable": "electron-builder --win portable --x64",
+    "build:all": "electron-builder --win nsis portable --x64"
   },
   "build": {
     "appId": "com.spardexlab.cashierpro",
@@ -28,7 +31,18 @@
     ],
     "win": {
       "target": [
-        "nsis"
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
       ],
       "icon": "assets/icon.ico"
     },
@@ -39,7 +53,14 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Spardex Cashier Pro"
+      "shortcutName": "Spardex Cashier Pro",
+      "artifactName": "Spardex Cashier Pro Setup ${version}.${ext}",
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
+      "deleteAppDataOnUninstall": false
+    },
+    "portable": {
+      "artifactName": "Spardex Cashier Pro ${version} Portable.${ext}"
     }
   },
   "dependencies": {

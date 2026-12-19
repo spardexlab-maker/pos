@@ -113,7 +113,7 @@ async function fetchAndRenderReports() {
               <td><strong>#${inv.invoice_number}</strong></td>
               <td>${escapeHtml(inv.created_at)}</td>
               <td>${escapeHtml(inv.customer_name)}</td>
-              <td>${escapeHtml(inv.user_name)}</td>
+              <td>${escapeHtml(inv.user_name)}${inv.terminal_name ? `<div style="font-size:11px; color:var(--muted);">${escapeHtml(inv.terminal_name)}</div>` : ''}</td>
               <td>${escapeHtml(inv.payment_method)}</td>
               <td>${stBadge}</td>
               <td><strong>${fmt(inv.net_total)}</strong></td>
@@ -206,7 +206,7 @@ async function openInvoiceDetails(saleId) {
         <div class="summary-row"><span>المجموع:</span><strong>${fmt(sale.subtotal)}</strong></div>
         ${Number(sale.discount) > 0 ? `<div class="summary-row"><span>الخصم:</span><strong>-${fmt(sale.discount)}</strong></div>` : ''}
         <div class="summary-row" style="font-size:16px;"><span>الصافي:</span><strong>${fmt(sale.net_total)}</strong></div>
-        <div style="font-size:12px; color:var(--muted);">الدفع: ${escapeHtml(sale.payment_method)} | الكاشير: ${escapeHtml(sale.user_name)} | الحالة: ${escapeHtml(sale.status || 'مكتمل')}</div>
+        <div style="font-size:12px; color:var(--muted);">الدفع: ${escapeHtml(sale.payment_method)} | الكاشير: ${escapeHtml(sale.user_name)}${sale.terminal_name ? ` | الجهاز: ${escapeHtml(sale.terminal_name)}` : ''} | الحالة: ${escapeHtml(sale.status || 'مكتمل')}</div>
       </div>
       <div style="display:flex; gap:8px; justify-content:center; margin-top:16px;">
         <button class="btn btn-dark" id="reprintInvBtn">طباعة</button>

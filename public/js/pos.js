@@ -6,8 +6,47 @@ const PosState = {
   renderLimit: 60,
   tabs: [],
   activeTabId: 1,
-  nextTabSeq: 2
+  nextTabSeq: 2,
+  checkoutBusy: false,
+  stale: false
 };
+
+function newClientRef() {
+  if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID();
+  return `${Date.now()}-${Math.random().toString(16).slice(2)}-${Math.random().toString(16).slice(2)}`;
+}
+
+// Apply absolute stock values pushed by the server (sale / return on any terminal)
+function applyStockUpdates(updates) {
+  if (!Array.isArray(updates) || updates.length === 0) return;
+  const byId = new Map(PosState.products.map((p) => [p.id, p]));
+  let changed = false;
+  for (const u of updates) {
+    const p = byId.get(u.product_id);
+    if (!p) continue;
+    if (u.seq && p._seq && u.seq < p._seq) continue; // older value arrived late: ignore
+    if (u.seq) p._seq = u.seq;
+    p.stock = u.stock;
+    if (u.variant_id && Array.isArray(p.variants)) {
+      const v = p.variants.find((x) => x.id === u.variant_id);
+      if (v) v.stock = u.variant_stock;
+    }
+    changed = true;
+  }
+  if (changed && window.AppState.currentView === 'pos') renderPosProducts(false);
+}
+
+// Reload products & categories in the background without losing the cashier's place
+async function refreshPosCatalogSilently() {
+  try {
+    const [cats, prods] = await Promise.all([apiRequest('/api/categories'), apiRequest('/api/products')]);
+    PosState.categories = cats;
+    PosState.products = prods;
+    PosState.stale = false;
+    renderPosCategories();
+    renderPosProducts(false);
+  } catch { /* ignore: will retry on next event */ }
+}
 
 function initPosTabs() {
   try {
@@ -191,7 +230,9 @@ function renderPosProducts(resetLimit = true) {
   });
 
   if (filtered.length === 0) {
-    grid.innerHTML = `<div style="grid-column:1/-1; text-align:center; color:var(--muted); padding:30px;">لا توجد نتائج</div>`;
+    grid.innerHTML = PosState.products.length === 0
+      ? `<div class="pos-empty-state"><div class="pos-empty-icon">📦</div><div class="pos-empty-title">لا توجد منتجات بعد</div><div>أضف منتجاتك من شاشة <strong>المنتجات</strong> أو استوردها من ملف Excel / CSV</div></div>`
+      : `<div class="pos-empty-state"><div class="pos-empty-icon">🔍</div><div class="pos-empty-title">لا توجد نتائج</div><div>جرّب اسماً آخر أو امسح الباركود مرة أخرى</div></div>`;
     return;
   }
 
@@ -210,7 +251,7 @@ function renderPosProducts(resetLimit = true) {
         ${imgHtml}
         <div class="product-card-name">${escapeHtml(p.name)}</div>
         ${varBadge}
-        <div class="product-card-stock ${lowClass}">مخزون: ${p.stock}</div>
+        <div class="product-card-stock ${lowClass} ${Number(p.stock) <= 0 ? 'out' : ''}">${Number(p.stock) <= 0 ? 'نفد المخزون' : `مخزون: ${p.stock}`}</div>
         <div class="product-card-price">${fmt(p.price)}</div>
       </div>
     `;
@@ -293,16 +334,17 @@ function renderCart() {
   const tab = getActiveTab();
   const container = document.getElementById('cartItemsList');
   if (tab.items.length === 0) {
-    container.innerHTML = `<div style="text-align:center; color:var(--muted); padding:28px 10px; font-size:13px;">السلة فارغة</div>`;
+    container.innerHTML = `<div class="cart-empty-state"><div style="font-size:34px;">🛒</div><div>السلة فارغة</div><div style="font-size:12px;">امسح الباركود أو اضغط على منتج لإضافته</div></div>`;
   } else {
     container.innerHTML = tab.items.map((item, idx) => `
       <div class="cart-item">
         <div class="cart-item-info">
           <div class="cart-item-name" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</div>
+          <div class="cart-item-unit">${fmt(item.price)}</div>
         </div>
         <div class="cart-qty-ctrl">
           <button class="qty-btn" data-act="inc" data-idx="${idx}">+</button>
-          <span style="min-width:22px; text-align:center; font-weight:700;">${item.quantity}</span>
+          <input class="cart-qty-input" type="number" min="0" step="any" inputmode="decimal" data-qty-idx="${idx}" value="${item.quantity}" title="اكتب الكمية" />
           <button class="qty-btn" data-act="dec" data-idx="${idx}">-</button>
         </div>
         <div class="cart-item-total">${fmt(item.price * item.quantity, false)}</div>
@@ -326,6 +368,23 @@ function renderCart() {
         renderPosTabsBar();
       });
     });
+
+    container.querySelectorAll('[data-qty-idx]').forEach((inp) => {
+      inp.addEventListener('focus', () => inp.select());
+      inp.addEventListener('change', () => {
+        const idx = Number(inp.dataset.qtyIdx);
+        const q = Number(inp.value);
+        if (!Number.isFinite(q) || q <= 0) tab.items.splice(idx, 1);
+        else tab.items[idx].quantity = Math.round(q * 1000) / 1000;
+        persistPosTabs();
+        renderCart();
+        renderPosTabsBar();
+      });
+      inp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); inp.blur(); document.getElementById('posSearchInput')?.focus(); }
+      });
+    });
+    container.scrollTop = container.scrollHeight;
   }
   updateCartTotals();
 }
@@ -356,36 +415,94 @@ function updateCartTotals() {
   }
 }
 
+// Find a product (or variant) by exact barcode and add it to the cart. Returns true if found.
+function addByBarcode(code) {
+  code = String(code || '').trim();
+  if (!code) return false;
+  for (const p of PosState.products) {
+    if (p.barcode === code) {
+      if (p.variants && p.variants.length > 0) openVariantPicker(p);
+      else addToCart(p);
+      return true;
+    }
+    const mv = (p.variants || []).find((v) => v.barcode === code);
+    if (mv) { addToCart(p, mv); return true; }
+  }
+  return false;
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   initPosTabs();
 
   const searchInput = document.getElementById('posSearchInput');
+  let searchTimer = null;
   searchInput.addEventListener('input', () => {
-    PosState.searchQuery = searchInput.value;
-    renderPosProducts(true);
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      PosState.searchQuery = searchInput.value;
+      renderPosProducts(true);
+    }, 120);
   });
   searchInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
+      e.preventDefault();
       const code = searchInput.value.trim();
       if (!code) return;
-      for (const p of PosState.products) {
-        if (p.barcode === code) {
-          addToCart(p);
-          searchInput.value = '';
-          PosState.searchQuery = '';
-          renderPosProducts(true);
-          return;
-        }
-        const mv = (p.variants || []).find((v) => v.barcode === code);
-        if (mv) {
-          addToCart(p, mv);
-          searchInput.value = '';
-          PosState.searchQuery = '';
-          renderPosProducts(true);
-          return;
-        }
+      clearTimeout(searchTimer);
+      if (addByBarcode(code)) {
+        searchInput.value = '';
+        PosState.searchQuery = '';
+        renderPosProducts(true);
+        return;
+      }
+      // Not an exact barcode: if the search shows exactly one product, add it
+      const q = code.toLowerCase();
+      const matches = PosState.products.filter((p) => p.name.toLowerCase().includes(q) || p.barcode.toLowerCase().includes(q));
+      if (matches.length === 1 && !(matches[0].variants && matches[0].variants.length)) {
+        addToCart(matches[0]);
+        searchInput.value = '';
+        PosState.searchQuery = '';
+        renderPosProducts(true);
+        return;
+      }
+      if (/^\d{4,}$/.test(code)) {
+        playBeep('error');
+        showToast(`الباركود ${code} غير موجود في المنتجات`, 'error');
+        searchInput.select();
+      } else {
+        PosState.searchQuery = code;
+        renderPosProducts(true);
       }
     }
+  });
+
+  // Global barcode-scanner capture: the HENEX scanner "types" fast and ends with Enter.
+  // If the focus is not inside an input, collect the keys and treat them as a barcode.
+  let scanBuffer = '';
+  let scanLast = 0;
+  document.addEventListener('keydown', (e) => {
+    if (window.AppState.currentView !== 'pos' || !window.AppState.user) return;
+    const t = e.target;
+    const tag = (t && t.tagName) || '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (t && t.isContentEditable)) return;
+    if (document.querySelector('.modal-backdrop:not(.hidden)')) return;
+    const now = Date.now();
+    if (now - scanLast > 80) scanBuffer = '';
+    scanLast = now;
+    if (e.key === 'Enter') {
+      if (scanBuffer.length >= 3) {
+        e.preventDefault();
+        const code = scanBuffer;
+        scanBuffer = '';
+        if (!addByBarcode(code)) {
+          playBeep('error');
+          showToast(`الباركود ${code} غير موجود في المنتجات`, 'error');
+        }
+      }
+      scanBuffer = '';
+      return;
+    }
+    if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) scanBuffer += e.key;
   });
 
   // Payment method buttons
@@ -450,8 +567,24 @@ document.addEventListener('DOMContentLoaded', () => {
       showToast('أضف منتجات إلى السلة أولاً', 'error');
       return;
     }
-    const { discount } = getCartNetTotal();
+    if (PosState.checkoutBusy) return;
+    const { discount, net } = getCartNetTotal();
     const paidAmount = Number(document.getElementById('cartPaidInput').value) || 0;
+    if ((tab.paymentMethod || 'نقد') === 'نقد' && paidAmount > 0 && paidAmount < net) {
+      playBeep('error');
+      showAlert(`المبلغ المدفوع (${fmt(paidAmount)}) أقل من صافي الفاتورة (${fmt(net)}).\nأكمل المبلغ أو امسح خانة المدفوع.`);
+      return;
+    }
+    // One reference per checkout attempt: if the network drops after the server saved the sale,
+    // pressing F9 again returns the SAME invoice instead of creating a duplicate.
+    if (!tab.clientRef) {
+      tab.clientRef = newClientRef();
+      persistPosTabs();
+    }
+    const checkoutBtn = document.getElementById('checkoutBtn');
+    PosState.checkoutBusy = true;
+    checkoutBtn.disabled = true;
+    checkoutBtn.classList.add('is-busy');
     try {
       const res = await apiRequest('/api/sales', {
         method: 'POST',
@@ -459,7 +592,8 @@ document.addEventListener('DOMContentLoaded', () => {
           items: tab.items.map((c) => ({ product_id: c.product_id, variant_id: c.variant_id, quantity: c.quantity })),
           discount,
           payment_method: tab.paymentMethod || 'نقد',
-          paid_amount: paidAmount
+          paid_amount: paidAmount,
+          client_ref: tab.clientRef
         })
       });
       playBeep('checkout');
@@ -474,17 +608,25 @@ document.addEventListener('DOMContentLoaded', () => {
         tab.discount = 0;
         tab.paidAmount = '';
         tab.paymentMethod = 'نقد';
+        tab.clientRef = null;
       }
       persistPosTabs();
       syncInputsFromActiveTab();
       renderCart();
       renderPosTabsBar();
-      await loadPosData();
+      applyStockUpdates(res.stock_updates || []);
       if (typeof refreshAlerts === 'function') refreshAlerts();
       openReceiptModal(res.sale, res.items, res.settings);
       showToast(`تم حفظ الفاتورة #${res.sale.invoice_number}`, 'success');
     } catch (err) {
-      showAlert(err.message);
+      playBeep('error');
+      showAlert(err.network
+        ? `${err.message}\n\nالفاتورة ما زالت مفتوحة ولم تضِع. اضغط "دفع وطباعة" مرة أخرى بعد عودة الاتصال (لن تتكرر الفاتورة).`
+        : err.message);
+    } finally {
+      PosState.checkoutBusy = false;
+      checkoutBtn.disabled = false;
+      checkoutBtn.classList.remove('is-busy');
     }
   });
 });

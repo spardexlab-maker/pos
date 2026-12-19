@@ -96,7 +96,15 @@ function showSplashThen(callback) {
 }
 
 function showLoginScreen() {
+  if (typeof stopLiveSync === 'function') stopLiveSync();
   document.getElementById('appShell').classList.add('hidden');
+  const info = window.DesktopInfo || {};
+  const tInfo = document.getElementById('loginTerminalInfo');
+  if (tInfo) {
+    if (info.mode === 'client') tInfo.innerHTML = `جهاز كاشير فرعي: <strong>${escapeHtml(info.terminalName || '')}</strong> • متصل بالسيرفر <span dir="ltr">${escapeHtml(info.serverHost || '')}</span>`;
+    else if (info.mode === 'server') tInfo.innerHTML = `الجهاز الرئيسي (السيرفر): <strong>${escapeHtml(info.terminalName || '')}</strong>`;
+    else tInfo.innerHTML = '';
+  }
   document.getElementById('loginScreen').classList.remove('hidden');
   loadPublicStoreInfo();
   const savedUser = localStorage.getItem('super_pos_saved_user');
@@ -145,6 +153,7 @@ async function enterApp(user) {
   document.getElementById('appShell').classList.remove('hidden');
   const defaultView = applyUserPermissions(user);
   switchView(defaultView);
+  if (typeof startLiveSync === 'function') startLiveSync();
 }
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -203,6 +212,7 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('openAboutBtn')?.addEventListener('click', () => openModal('aboutModal'));
 
   document.querySelectorAll('#sidebarNav .nav-item').forEach((btn) => {
+    btn.title = btn.textContent.trim(); // tooltip when the sidebar is collapsed to icons
     btn.addEventListener('click', () => switchView(btn.dataset.view));
   });
 
@@ -211,6 +221,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const username = document.getElementById('loginUsername').value.trim();
     const password = document.getElementById('loginPassword').value;
     const remember = document.getElementById('rememberLogin').checked;
+    const submitBtn = document.getElementById('loginSubmitBtn');
+    if (submitBtn.disabled) return;
+    submitBtn.disabled = true;
     try {
       const data = await apiRequest('/api/auth/login', {
         method: 'POST',
@@ -220,13 +233,17 @@ document.addEventListener('DOMContentLoaded', () => {
       localStorage.setItem('super_pos_token', data.token);
       if (remember) localStorage.setItem('super_pos_saved_user', username);
       else localStorage.removeItem('super_pos_saved_user');
+      document.getElementById('loginPassword').value = '';
       await enterApp(data.user);
     } catch (err) {
       showAlert(err.message);
+    } finally {
+      submitBtn.disabled = false;
     }
   });
 
   document.getElementById('logoutBtn').addEventListener('click', async () => {
+    if (typeof stopLiveSync === 'function') stopLiveSync();
     try { await apiRequest('/api/auth/logout', { method: 'POST' }); } catch { /* ignore */ }
     window.AppState.token = '';
     window.AppState.user = null;

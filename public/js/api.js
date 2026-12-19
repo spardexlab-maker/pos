@@ -10,15 +10,32 @@ window.AppState = {
   currentView: 'pos'
 };
 
+// Desktop info (provided by Electron preload): mode = server | client, terminal name, version...
+window.DesktopInfo = (window.spardexDesktop && typeof window.spardexDesktop.getInfo === 'function')
+  ? (window.spardexDesktop.getInfo() || {})
+  : {};
+
+function getTerminalName() {
+  return window.DesktopInfo.terminalName || localStorage.getItem('spardex_terminal_name') || 'متصفح';
+}
+
 async function apiRequest(url, options = {}) {
   const headers = options.headers ? { ...options.headers } : {};
   if (window.AppState.token) {
     headers['Authorization'] = `Bearer ${window.AppState.token}`;
   }
+  headers['X-Terminal-Name'] = encodeURIComponent(getTerminalName());
   if (!(options.body instanceof FormData) && options.body && !headers['Content-Type']) {
     headers['Content-Type'] = 'application/json';
   }
-  const res = await fetch(url, { ...options, headers });
+  let res;
+  try {
+    res = await fetch(url, { ...options, headers });
+  } catch {
+    const e = new Error('تعذّر الاتصال بالجهاز الرئيسي (السيرفر). تأكد أنه يعمل وأن الشبكة متصلة ثم أعد المحاولة.');
+    e.network = true;
+    throw e;
+  }
   const contentType = res.headers.get('content-type') || '';
   const data = contentType.includes('application/json') ? await res.json() : await res.text();
   if (!res.ok) {
@@ -46,6 +63,22 @@ function fmt(num, includeSymbol = true) {
 
 let audioCtx = null;
 function playBeep(mode = 'scan') {
+  if (mode === 'error') {
+    const s0 = window.AppState.settings || {};
+    if (s0.enable_sound === 'false' || s0.enable_sound === false) return;
+    try {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      const o = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      o.type = 'square';
+      o.connect(g); g.connect(audioCtx.destination);
+      o.frequency.setValueAtTime(220, audioCtx.currentTime);
+      g.gain.setValueAtTime(0.08, audioCtx.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.35);
+      o.start(); o.stop(audioCtx.currentTime + 0.35);
+    } catch { /* ignore */ }
+    return;
+  }
   const s = window.AppState.settings || {};
   if (s.enable_sound === 'false' || s.enable_sound === false) return;
   try {
@@ -154,6 +187,7 @@ function renderReceiptHtml(sale, items, settings) {
     </div>
     <div style="text-align:center; font-size:11px; margin-bottom:6px;">
       موظف الكاشير: <strong>${escapeHtml(sale.user_name)}</strong> | الدفع: <strong>${escapeHtml(sale.payment_method)}</strong>
+      ${sale.terminal_name ? `<br/>الجهاز: <strong>${escapeHtml(sale.terminal_name)}</strong>` : ''}
     </div>
     <table class="receipt-table">
       <thead><tr><th>الصنف</th><th>الكمية</th><th>الإجمالي</th></tr></thead>

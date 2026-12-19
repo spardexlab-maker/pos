@@ -453,13 +453,20 @@ function seedDatabaseAt(dbPath, products) {
 const products = generate10000Products();
 console.log(`Generated ${products.length} Iraqi market products.`);
 
-const targets = [
-  path.join(__dirname, '..', 'data', 'super_pos.db'),
-  path.join(process.env.APPDATA || '', 'super-pos', 'super_pos_data', 'data', 'super_pos.db')
-];
+// Target database:
+//  - SUPER_POS_DATA_DIR set  -> <dir>/data/super_pos.db
+//  - Windows (APPDATA)       -> the installed app database + the dev database (./data)
+//  - otherwise               -> the dev database (./data)
+const targets = [];
+if (process.env.SUPER_POS_DATA_DIR) {
+  targets.push(path.join(process.env.SUPER_POS_DATA_DIR, 'data', 'super_pos.db'));
+} else {
+  targets.push(path.join(__dirname, '..', 'data', 'super_pos.db'));
+  if (process.env.APPDATA) {
+    targets.push(path.join(process.env.APPDATA, 'super-pos', 'super_pos_data', 'data', 'super_pos.db'));
+  }
+}
 
 for (const t of targets) {
-  if (t && !t.startsWith('super-pos')) {
-    seedDatabaseAt(t, products);
-  }
+  seedDatabaseAt(t, products);
 }

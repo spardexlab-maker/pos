@@ -25,6 +25,10 @@ async function loadSettingsView() {
     document.getElementById('autoBackupEnabled').checked = s.auto_backup_enabled === 'true';
     document.getElementById('backupPathInput').value = s.backup_path || '';
 
+    const isClient = (window.DesktopInfo || {}).mode === 'client';
+    document.getElementById('clientBackupNote')?.classList.toggle('hidden', !isClient);
+    document.getElementById('browseBackupPathBtn')?.classList.toggle('hidden', isClient);
+
     await loadBackupsList();
   } catch (err) {
     showToast(err.message, 'error');
@@ -99,7 +103,32 @@ document.addEventListener('DOMContentLoaded', () => {
       document.querySelectorAll('[data-stab]').forEach((b) => b.classList.toggle('active', b === btn));
       document.getElementById('stab-general').classList.toggle('hidden', btn.dataset.stab !== 'general');
       document.getElementById('stab-backup').classList.toggle('hidden', btn.dataset.stab !== 'backup');
+      document.getElementById('stab-network').classList.toggle('hidden', btn.dataset.stab !== 'network');
+      if (btn.dataset.stab === 'network') loadNetworkTab();
     });
+  });
+
+  document.getElementById('netRefreshBtn')?.addEventListener('click', loadNetworkTab);
+
+  document.getElementById('netOpenSetupBtn')?.addEventListener('click', async () => {
+    if (!window.spardexDesktop?.openSetup) {
+      showAlert('هذا الخيار متاح فقط داخل برنامج سطح المكتب (Spardex Cashier Pro على ويندوز).');
+      return;
+    }
+    const inPos = (typeof PosState !== 'undefined') && PosState.tabs.some((t) => t.items.length > 0);
+    if (inPos && !confirm('توجد فواتير مفتوحة في نقطة البيع. ستبقى محفوظة على هذا الجهاز. متابعة؟')) return;
+    await window.spardexDesktop.openSetup();
+  });
+
+  document.getElementById('netFirewallBtn')?.addEventListener('click', async () => {
+    if (!window.spardexDesktop?.addFirewallRule) {
+      showAlert('هذا الخيار متاح فقط داخل برنامج سطح المكتب على ويندوز.');
+      return;
+    }
+    const r = await window.spardexDesktop.addFirewallRule();
+    showAlert(r && r.ok
+      ? 'تم إرسال طلب السماح. وافق على نافذة صلاحيات المدير (نعم/Yes) إن ظهرت.'
+      : `تعذّر تنفيذ الأمر: ${(r && r.error) || 'غير معروف'}`);
   });
 
   document.getElementById('settingsLogoInput').addEventListener('change', (e) => {
@@ -196,3 +225,38 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 });
+
+
+// ==================== NETWORK & TERMINALS TAB ====================
+async function loadNetworkTab() {
+  const info = window.DesktopInfo || {};
+  const modeLabel = info.mode === 'server'
+    ? 'الجهاز الرئيسي (السيرفر)'
+    : info.mode === 'client' ? 'جهاز كاشير فرعي' : 'متصفح ويب';
+  document.getElementById('netMode').textContent = modeLabel;
+  document.getElementById('netTerminalName').textContent = getTerminalName();
+  document.getElementById('netServerUrl').textContent = window.location.host;
+  document.getElementById('netOpenSetupBtn').classList.toggle('hidden', !window.spardexDesktop?.openSetup);
+  document.getElementById('netFirewallBtn').classList.toggle('hidden', !(window.spardexDesktop?.addFirewallRule && info.mode === 'server' && info.platform === 'win32'));
+  document.getElementById('netDesktopHint').textContent = info.mode === 'server'
+    ? 'هذا الجهاز يحفظ قاعدة البيانات. يجب أن يبقى يعمل طوال وقت البيع حتى تعمل الأجهزة الفرعية.'
+    : info.mode === 'client'
+      ? 'هذا الجهاز يبيع على قاعدة بيانات الجهاز الرئيسي. لا تُحفظ أي بيانات محلياً.'
+      : '';
+
+  try {
+    const st = await apiRequest('/api/network/status');
+    document.getElementById('netVersion').textContent = st.version;
+    document.getElementById('netHostName').textContent = st.host_name;
+    document.getElementById('netPort').textContent = st.port;
+    document.getElementById('netAddresses').innerHTML = st.addresses.length
+      ? st.addresses.map((a) => `<div><strong>${escapeHtml(a.address)}</strong> <span style="color:var(--muted); font-size:11px;">(${escapeHtml(a.name)})</span></div>`).join('')
+      : '<span style="color:var(--danger);">لا يوجد اتصال شبكة</span>';
+    const body = document.getElementById('netTerminalsBody');
+    body.innerHTML = st.terminals.length
+      ? st.terminals.map((t) => `<tr><td><strong>${escapeHtml(t.terminal)}</strong></td><td>${escapeHtml(t.user_name)}</td><td dir="ltr">${escapeHtml(t.ip)}</td><td>${escapeHtml(t.since)}</td></tr>`).join('')
+      : '<tr><td colspan="4" style="color:var(--muted);">لا توجد أجهزة متصلة</td></tr>';
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}

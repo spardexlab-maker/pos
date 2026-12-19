@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' file:; img-src 'self' file: data:" />
+  <title>Spardex Cashier Pro — الاتصال بالجهاز الرئيسي</title>
+  <link rel="stylesheet" href="../../public/vendor/cairo.css" />
+  <link rel="stylesheet" href="ui.css" />
+</head>
+<body>
+  <div class="wrap narrow">
+    <div class="brand">
+      <img src="../../public/assets/logo.svg" alt="Spardex Lab" />
+      <div>
+        <div class="brand-title">Spardex Cashier Pro</div>
+        <div class="brand-sub">جهاز كاشير فرعي</div>
+      </div>
+    </div>
+    <div class="card center">
+      <div class="spinner"></div>
+      <h1>جارٍ الاتصال بالجهاز الرئيسي...</h1>
+      <p class="muted">العنوان: <strong dir="ltr" id="addr">-</strong></p>
+      <div class="result error" id="reason"></div>
+      <p class="muted">إعادة المحاولة تلقائياً خلال <strong id="countdown">5</strong> ثوانٍ</p>
+      <div class="checklist">
+        <div>✔ تأكد أن الجهاز الرئيسي <strong>يعمل</strong> وأن برنامج Spardex مفتوح عليه.</div>
+        <div>✔ تأكد أن <strong>كيبل الشبكة / الواي فاي</strong> متصل في الجهازين وعلى نفس الراوتر.</div>
+        <div>✔ إذا تغيّر عنوان الجهاز الرئيسي، اضغط <strong>بحث تلقائي</strong> من إعدادات الربط.</div>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn btn-primary" id="retryBtn">إعادة المحاولة الآن</button>
+        <button type="button" class="btn btn-outline" id="setupBtn">إعدادات الربط</button>
+      </div>
+    </div>
+    <div class="footer">الدعم الفني (واتساب): <span dir="ltr">+964 788 317 3489</span></div>
+  </div>
+  <script>
+    const q = new URLSearchParams(location.search);
+    document.getElementById('addr').textContent = `${q.get('host') || '-'}:${q.get('port') || ''}`;
+    const reason = q.get('reason');
+    const reasonEl = document.getElementById('reason');
+    if (reason) reasonEl.textContent = reason; else reasonEl.classList.add('hidden');
+    let left = 5;
+    const cd = document.getElementById('countdown');
+    const retry = () => window.spardexDesktop && window.spardexDesktop.retryConnect();
+    setInterval(() => {
+      left -= 1;
+      if (left <= 0) { left = 5; retry(); }
+      cd.textContent = left;
+    }, 1000);
+    document.getElementById('retryBtn').addEventListener('click', retry);
+    document.getElementById('setupBtn').addEventListener('click', () => window.spardexDesktop && window.spardexDesktop.openSetup());
+  </script>
+</body>
+</html>

@@ -2,8 +2,10 @@ const express = require('express');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
+const os = require('os');
 const multer = require('multer');
 const bcrypt = require('bcryptjs');
+const pkg = require('./package.json');
 
 const {
   DB_PATH,
@@ -22,8 +24,68 @@ const app = express();
 const DEFAULT_PORT = Number(process.env.PORT) || 3000;
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 
-// In-memory session store
+// Session cache (persisted in the `sessions` table so a server restart does not log out other terminals)
 const sessions = new Map();
+
+function getSession(token) {
+  if (!token) return null;
+  if (sessions.has(token)) return sessions.get(token);
+  const row = getDb().prepare('SELECT token, user_id, terminal_name FROM sessions WHERE token = ?').get(token);
+  if (!row) return null;
+  const sess = { userId: row.user_id, terminal: row.terminal_name, lastTouch: 0 };
+  sessions.set(token, sess);
+  return sess;
+}
+
+function touchSession(token, sess) {
+  const now = Date.now();
+  if (now - (sess.lastTouch || 0) < 5 * 60 * 1000) return;
+  sess.lastTouch = now;
+  try { getDb().prepare('UPDATE sessions SET last_seen = ? WHERE token = ?').run(nowLocalString(), token); } catch { /* ignore */ }
+}
+
+function deleteSession(token) {
+  sessions.delete(token);
+  try { getDb().prepare('DELETE FROM sessions WHERE token = ?').run(token); } catch { /* ignore */ }
+}
+
+function terminalFromReq(req) {
+  const raw = req.headers['x-terminal-name'] || req.query.terminal || '';
+  let name = '';
+  try { name = decodeURIComponent(String(raw)); } catch { name = String(raw); }
+  return name.trim().slice(0, 40);
+}
+
+// ==================== LIVE EVENTS (Server-Sent Events) ====================
+// Every connected terminal keeps one SSE stream open. When a sale / return / product change
+// happens on ANY terminal, all other terminals are notified instantly (stock, catalog, settings).
+const liveClients = new Map();
+let liveClientSeq = 0;
+let stockSeq = Date.now(); // increases on every stock change so terminals can ignore stale values
+
+function broadcast(type, payload = {}) {
+  const data = `event: ${type}\ndata: ${JSON.stringify(payload)}\n\n`;
+  for (const c of liveClients.values()) {
+    try { c.res.write(data); } catch { /* ignore */ }
+  }
+}
+
+setInterval(() => {
+  for (const c of liveClients.values()) {
+    try { c.res.write(`event: ping\ndata: {"t":${Date.now()}}\n\n`); } catch { /* ignore */ }
+  }
+}, 15000).unref();
+
+function getLanAddresses() {
+  const list = [];
+  const ifaces = os.networkInterfaces();
+  for (const [name, addrs] of Object.entries(ifaces)) {
+    for (const a of addrs || []) {
+      if (a.family === 'IPv4' && !a.internal) list.push({ name, address: a.address });
+    }
+  }
+  return list;
+}
 
 // Multer for product/store images
 const storage = multer.diskStorage({
@@ -43,20 +105,22 @@ app.use(express.static(path.join(__dirname, 'public')));
 
 // Auth middleware
 function requireAuth(req, res, next) {
-  const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim() || req.query.token;
-  if (!token || !sessions.has(token)) {
+  const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim() || String(req.query.token || '');
+  const session = getSession(token);
+  if (!session) {
     return res.status(401).json({ error: 'غير مصرح، يرجى تسجيل الدخول' });
   }
-  const session = sessions.get(token);
   const db = getDb();
   const user = db.prepare('SELECT id, full_name, username, role, permissions, last_login FROM users WHERE id = ?').get(session.userId);
   if (!user) {
-    sessions.delete(token);
+    deleteSession(token);
     return res.status(401).json({ error: 'المستخدم غير موجود' });
   }
   user.permissions = safeJsonParse(user.permissions, {});
+  touchSession(token, session);
   req.user = user;
   req.token = token;
+  req.terminal = terminalFromReq(req) || session.terminal || '';
   next();
 }
 
@@ -81,7 +145,32 @@ function todayLocalDate() {
   return nowLocalString().slice(0, 10);
 }
 
+// Notify all terminals after any successful change to the catalog or settings
+app.use((req, res, next) => {
+  if (req.method === 'GET') return next();
+  res.on('finish', () => {
+    if (res.statusCode >= 400) return;
+    const url = req.path || '';
+    if (url.startsWith('/api/products') || url.startsWith('/api/categories')) broadcast('catalog', { by: req.terminal || '' });
+    else if (url.startsWith('/api/settings/general')) broadcast('settings', {});
+    else if (/^\/api\/backups\/(\d+\/restore|restore-upload)/.test(url)) broadcast('reload', {});
+  });
+  next();
+});
+
 // ==================== PUBLIC ROUTES ====================
+app.get('/api/health', (_req, res) => {
+  const s = getAllSettings();
+  res.json({
+    ok: true,
+    app: 'spardex-cashier-pro',
+    version: pkg.version,
+    store_name: s.store_name || '',
+    host_name: os.hostname(),
+    server_time: nowLocalString()
+  });
+});
+
 app.get('/api/public/store-info', (_req, res) => {
   const s = getAllSettings();
   res.json({
@@ -110,7 +199,10 @@ app.post('/api/auth/login', (req, res) => {
   logActivity(user.id, user.full_name, 'LOGIN', 'User logged in');
 
   const token = crypto.randomBytes(24).toString('hex');
-  sessions.set(token, { userId: user.id, createdAt: Date.now() });
+  const terminal = terminalFromReq(req);
+  db.prepare('INSERT INTO sessions (token, user_id, terminal_name, created_at, last_seen) VALUES (?, ?, ?, ?, ?)')
+    .run(token, user.id, terminal, now, now);
+  sessions.set(token, { userId: user.id, terminal, lastTouch: Date.now() });
 
   res.json({
     token,
@@ -127,12 +219,52 @@ app.post('/api/auth/login', (req, res) => {
 
 app.post('/api/auth/logout', requireAuth, (req, res) => {
   logActivity(req.user.id, req.user.full_name, 'LOGOUT', 'User logged out');
-  sessions.delete(req.token);
+  deleteSession(req.token);
   res.json({ ok: true });
 });
 
 app.get('/api/auth/me', requireAuth, (req, res) => {
   res.json({ user: req.user });
+});
+
+// Live event stream for real-time sync between terminals
+app.get('/api/events', requireAuth, (req, res) => {
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no'
+  });
+  const id = ++liveClientSeq;
+  const ip = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+  liveClients.set(id, {
+    res,
+    terminal: req.terminal || 'جهاز بدون اسم',
+    user_name: req.user.full_name,
+    ip: ip === '::1' ? '127.0.0.1' : ip,
+    since: nowLocalString()
+  });
+  req.socket.setKeepAlive(true);
+  req.socket.setTimeout(0);
+  res.write(`retry: 3000\nevent: hello\ndata: ${JSON.stringify({ id, server_time: nowLocalString() })}\n\n`);
+  broadcast('terminals', { count: liveClients.size });
+  req.on('close', () => {
+    liveClients.delete(id);
+    broadcast('terminals', { count: liveClients.size });
+  });
+});
+
+app.get('/api/network/status', requireAuth, (_req, res) => {
+  const terminals = [...liveClients.entries()].map(([id, c]) => ({
+    id, terminal: c.terminal, user_name: c.user_name, ip: c.ip, since: c.since
+  }));
+  res.json({
+    host_name: os.hostname(),
+    addresses: getLanAddresses(),
+    port: currentPort,
+    version: pkg.version,
+    terminals
+  });
 });
 
 // ==================== ALERTS (LOW STOCK + EXPIRY) ====================
@@ -543,9 +675,20 @@ app.delete('/api/products/:id/variants/:variantId', requireAuth, requirePermissi
 // ==================== SALES & RETURNS ====================
 app.post('/api/sales', requireAuth, requirePermission('pos'), (req, res) => {
   const db = getDb();
-  const { items, discount, payment_method, customer_name, paid_amount } = req.body || {};
+  const { items, discount, payment_method, customer_name, paid_amount, client_ref } = req.body || {};
   if (!Array.isArray(items) || items.length === 0) {
     return res.status(400).json({ error: 'السلة فارغة' });
+  }
+  const clientRef = client_ref ? String(client_ref).slice(0, 64) : null;
+
+  // Idempotency: if this exact checkout was already saved (e.g. network dropped before the
+  // response reached the terminal and the cashier pressed F9 again) return the same invoice.
+  if (clientRef) {
+    const dup = db.prepare('SELECT * FROM sales WHERE client_ref = ?').get(clientRef);
+    if (dup) {
+      const dupItems = db.prepare('SELECT * FROM sale_items WHERE sale_id = ?').all(dup.id);
+      return res.status(200).json({ sale: dup, items: dupItems, settings: getAllSettings(), stock_updates: [], duplicate: true });
+    }
   }
 
   let subtotal = 0;
@@ -605,19 +748,23 @@ app.post('/api/sales', requireAuth, requirePermission('pos'), (req, res) => {
   const profit = netTotal - totalCost;
   const payMethod = payment_method === 'بطاقة' ? 'بطاقة' : 'نقد';
   const numPaid = payMethod === 'نقد' && Number(paid_amount) > 0 ? Number(paid_amount) : netTotal;
+  if (payMethod === 'نقد' && Number(paid_amount) > 0 && numPaid + 0.0001 < netTotal) {
+    return res.status(400).json({ error: `المبلغ المدفوع (${numPaid}) أقل من صافي الفاتورة (${netTotal})` });
+  }
   const changeAmount = payMethod === 'نقد' ? Math.max(0, numPaid - netTotal) : 0;
   const custName = String(customer_name || 'عميل نقدي').trim() || 'عميل نقدي';
-
-  const lastInv = db.prepare('SELECT MAX(invoice_number) AS max_num FROM sales').get();
-  const invoiceNumber = (lastInv?.max_num || 0) + 1;
   const createdAt = nowLocalString();
+  const stockUpdates = [];
+  let invoiceNumber = 0;
 
-  db.exec('BEGIN');
+  db.exec('BEGIN IMMEDIATE');
   try {
+    const lastInv = db.prepare('SELECT MAX(invoice_number) AS max_num FROM sales').get();
+    invoiceNumber = (lastInv?.max_num || 0) + 1;
     const saleInfo = db.prepare(`
-      INSERT INTO sales (invoice_number, subtotal, discount, net_total, total_cost, profit, paid_amount, change_amount, status, payment_method, customer_name, user_id, user_name, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'مكتمل', ?, ?, ?, ?, ?)
-    `).run(invoiceNumber, subtotal, numDiscount, netTotal, totalCost, profit, numPaid, changeAmount, payMethod, custName, req.user.id, req.user.full_name, createdAt);
+      INSERT INTO sales (invoice_number, subtotal, discount, net_total, total_cost, profit, paid_amount, change_amount, status, payment_method, customer_name, user_id, user_name, created_at, terminal_name, client_ref)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'مكتمل', ?, ?, ?, ?, ?, ?, ?)
+    `).run(invoiceNumber, subtotal, numDiscount, netTotal, totalCost, profit, numPaid, changeAmount, payMethod, custName, req.user.id, req.user.full_name, createdAt, req.terminal || '', clientRef);
 
     const saleId = saleInfo.lastInsertRowid;
     const insertItem = db.prepare(`
@@ -643,18 +790,26 @@ app.post('/api/sales', requireAuth, requirePermission('pos'), (req, res) => {
         it.product_id, -it.quantity, updated ? updated.stock : 0,
         `فاتورة #${invoiceNumber}`, req.user.id, req.user.full_name, createdAt
       );
+      const upd = { seq: ++stockSeq, product_id: it.product_id, stock: updated ? updated.stock : 0 };
+      if (it.variant_id) {
+        const v = db.prepare('SELECT stock FROM product_variants WHERE id = ?').get(it.variant_id);
+        upd.variant_id = it.variant_id;
+        upd.variant_stock = v ? v.stock : 0;
+      }
+      stockUpdates.push(upd);
     }
 
     db.exec('COMMIT');
+    broadcast('stock', { updates: stockUpdates, by: req.terminal || '', invoice_number: invoiceNumber });
 
     logActivity(req.user.id, req.user.full_name, 'SALE', `Sale #${invoiceNumber} - Net: ${netTotal}`);
 
     const sale = db.prepare('SELECT * FROM sales WHERE id = ?').get(saleId);
     const saleItems = db.prepare('SELECT * FROM sale_items WHERE sale_id = ?').all(saleId);
     const settings = getAllSettings();
-    res.status(201).json({ sale, items: saleItems, settings });
+    res.status(201).json({ sale, items: saleItems, settings, stock_updates: stockUpdates });
   } catch (err) {
-    db.exec('ROLLBACK');
+    try { db.exec('ROLLBACK'); } catch { /* ignore */ }
     console.error('Sale error:', err);
     res.status(500).json({ error: 'حدث خطأ أثناء حفظ الفاتورة' });
   }
@@ -670,7 +825,7 @@ app.get('/api/sales/:id', requireAuth, (req, res) => {
   res.json({ sale, items, returns, settings });
 });
 
-app.post('/api/sales/:id/return', requireAuth, (req, res) => {
+app.post('/api/sales/:id/return', requireAuth, requirePermission('reports'), (req, res) => {
   const db = getDb();
   const sale = db.prepare('SELECT * FROM sales WHERE id = ?').get(req.params.id);
   if (!sale) return res.status(404).json({ error: 'الفاتورة غير موجودة' });
@@ -683,8 +838,9 @@ app.post('/api/sales/:id/return', requireAuth, (req, res) => {
   let totalRefund = 0;
   let totalReturnedCost = 0;
   const createdAt = nowLocalString();
+  const stockUpdates = [];
 
-  db.exec('BEGIN');
+  db.exec('BEGIN IMMEDIATE');
   try {
     for (const reqItem of items) {
       const retQty = Number(reqItem.return_qty) || 0;
@@ -710,6 +866,13 @@ app.post('/api/sales/:id/return', requireAuth, (req, res) => {
           db.prepare('UPDATE product_variants SET stock = stock + ? WHERE id = ?').run(actualRet, si.variant_id);
         }
         const updated = db.prepare('SELECT stock FROM products WHERE id = ?').get(si.product_id);
+        const upd = { seq: ++stockSeq, product_id: si.product_id, stock: updated ? updated.stock : 0 };
+        if (si.variant_id) {
+          const v = db.prepare('SELECT stock FROM product_variants WHERE id = ?').get(si.variant_id);
+          upd.variant_id = si.variant_id;
+          upd.variant_stock = v ? v.stock : 0;
+        }
+        stockUpdates.push(upd);
         db.prepare(`
           INSERT INTO stock_movements (product_id, type, quantity, balance_after, reason, user_id, user_name, created_at)
           VALUES (?, 'مرتجع مبيعات', ?, ?, ?, ?, ?, ?)
@@ -742,11 +905,12 @@ app.post('/api/sales/:id/return', requireAuth, (req, res) => {
     `).run(sale.id, sale.invoice_number, totalRefund, String(reason || '').trim(), req.user.id, req.user.full_name, createdAt);
 
     db.exec('COMMIT');
+    broadcast('stock', { updates: stockUpdates, by: req.terminal || '' });
 
     logActivity(req.user.id, req.user.full_name, 'SALE_RETURN', `Return on #${sale.invoice_number} - Refund: ${totalRefund}`);
     res.json({ ok: true, total_refund: totalRefund, status: newStatus });
   } catch (err) {
-    db.exec('ROLLBACK');
+    try { db.exec('ROLLBACK'); } catch { /* ignore */ }
     res.status(500).json({ error: `فشل تنفيذ المرتجع: ${err.message}` });
   }
 });
@@ -1158,6 +1322,21 @@ function performBackup(backupType, userId, userName) {
   return db.prepare('SELECT * FROM backups WHERE id = ?').get(info.lastInsertRowid);
 }
 
+// After a restore the sessions table comes from the restored file. Keep the current admin logged in;
+// other terminals receive a `reload` event and simply log in again.
+function keepSessionAfterRestore(req) {
+  sessions.clear();
+  try {
+    const db = getDb();
+    const userExists = db.prepare('SELECT id FROM users WHERE id = ?').get(req.user.id);
+    if (userExists) {
+      const now = nowLocalString();
+      db.prepare('INSERT OR REPLACE INTO sessions (token, user_id, terminal_name, created_at, last_seen) VALUES (?, ?, ?, ?, ?)')
+        .run(req.token, req.user.id, req.terminal || '', now, now);
+    }
+  } catch { /* ignore */ }
+}
+
 function runExitBackupIfEnabled() {
   try {
     const s = getAllSettings();
@@ -1200,6 +1379,7 @@ app.post('/api/backups/restore-upload', requireAuth, requirePermission('settings
       if (fs.existsSync(DB_PATH + suffix)) fs.unlinkSync(DB_PATH + suffix);
     }
     initDatabase();
+    keepSessionAfterRestore(req);
     logActivity(req.user.id, req.user.full_name, 'RESTORE_FILE', `Restored external DB file: ${req.file.originalname || 'backup.db'}`);
     res.json({ ok: true });
   } catch (err) {
@@ -1227,6 +1407,7 @@ app.post('/api/backups/:id/restore', requireAuth, requirePermission('settings'),
       if (fs.existsSync(DB_PATH + suffix)) fs.unlinkSync(DB_PATH + suffix);
     }
     initDatabase();
+    keepSessionAfterRestore(req);
     logActivity(req.user.id, req.user.full_name, 'RESTORE_BACKUP', `Restored backup: ${rec.file_name}`);
     res.json({ ok: true });
   } catch (err) {
@@ -1254,13 +1435,19 @@ setInterval(() => {
   } catch (err) {
     console.error('Auto backup check failed:', err.message);
   }
-}, 30 * 60 * 1000);
+}, 30 * 60 * 1000).unref();
 
-function startServer(port = DEFAULT_PORT) {
+let currentPort = 0;
+
+// host '0.0.0.0' = accept connections from other cashier terminals on the local network (LAN)
+// host '127.0.0.1' = this computer only
+function startServer(port = DEFAULT_PORT, host = '127.0.0.1') {
   return new Promise((resolve, reject) => {
-    const server = app.listen(port, '127.0.0.1', () => {
+    const server = app.listen(port, host, () => {
       const addr = server.address();
-      console.log(`Spardex Cashier Pro server running at http://127.0.0.1:${addr.port}`);
+      currentPort = addr.port;
+      server.keepAliveTimeout = 65000;
+      console.log(`Spardex Cashier Pro server running at http://${host}:${addr.port}`);
       resolve({ server, port: addr.port });
     });
     server.on('error', reject);
@@ -1268,7 +1455,7 @@ function startServer(port = DEFAULT_PORT) {
 }
 
 if (require.main === module) {
-  startServer(DEFAULT_PORT);
+  startServer(DEFAULT_PORT, process.env.HOST || '0.0.0.0');
 }
 
 module.exports = { app, startServer, runExitBackupIfEnabled };

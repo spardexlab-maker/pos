@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' file:; img-src 'self' file: data:" />
+  <title>Spardex Cashier Pro — إعداد الجهاز</title>
+  <link rel="stylesheet" href="../../public/vendor/cairo.css" />
+  <link rel="stylesheet" href="ui.css" />
+</head>
+<body>
+  <div class="wrap">
+    <div class="brand">
+      <img src="../../public/assets/logo.svg" alt="Spardex Lab" />
+      <div>
+        <div class="brand-title">Spardex Cashier Pro</div>
+        <div class="brand-sub">إعداد الجهاز والربط بين أجهزة الكاشير</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h1>ما هو دور هذا الكمبيوتر؟</h1>
+      <p class="muted">يمكن ربط أكثر من جهاز كاشير ليبيعوا في نفس الوقت على نفس المخزون والتقارير. جهاز واحد فقط يكون <strong>رئيسي</strong> (يحفظ قاعدة البيانات)، والباقي <strong>فرعي</strong>.</p>
+
+      <div class="roles">
+        <button type="button" class="role" data-mode="server" id="roleServer">
+          <div class="role-icon">🖥️</div>
+          <div class="role-title">الجهاز الرئيسي (السيرفر)</div>
+          <div class="role-desc">يحفظ كل البيانات ويبيع أيضاً. اختره إذا كان لديك جهاز واحد فقط، أو للجهاز الأول في المحل.</div>
+        </button>
+        <button type="button" class="role" data-mode="client" id="roleClient">
+          <div class="role-icon">🧾</div>
+          <div class="role-title">جهاز كاشير فرعي</div>
+          <div class="role-desc">يبيع على بيانات الجهاز الرئيسي عبر الشبكة (نفس الراوتر / السويچ).</div>
+        </button>
+      </div>
+
+      <div class="field">
+        <label for="terminalName">اسم هذا الجهاز (يظهر على الفاتورة والتقارير)</label>
+        <input id="terminalName" maxlength="40" placeholder="مثال: كاشير 1" />
+      </div>
+
+      <!-- SERVER OPTIONS -->
+      <div id="serverBox" class="box hidden">
+        <h2>معلومات الجهاز الرئيسي</h2>
+        <div class="kv"><span>اسم الكمبيوتر:</span><strong id="hostName" dir="ltr">-</strong></div>
+        <div class="kv"><span>عناوين IP:</span><strong id="ipList" dir="ltr">-</strong></div>
+        <div class="field small">
+          <label for="serverPort">المنفذ (Port) — اتركه كما هو</label>
+          <input id="serverPort" type="number" min="1024" max="65535" dir="ltr" />
+        </div>
+        <label class="check" id="firewallRow">
+          <input type="checkbox" id="firewallChk" checked />
+          <span>السماح بالبرنامج في جدار حماية ويندوز حتى تتصل به الأجهزة الفرعية (سيطلب ويندوز موافقة المدير — اضغط "نعم")</span>
+        </label>
+        <p class="tip">💡 يُنصح بتثبيت عنوان IP لهذا الجهاز من إعدادات الراوتر (DHCP Reservation) حتى لا يتغير.</p>
+      </div>
+
+      <!-- CLIENT OPTIONS -->
+      <div id="clientBox" class="box hidden">
+        <h2>الاتصال بالجهاز الرئيسي</h2>
+        <p class="muted">تأكد أن البرنامج يعمل على الجهاز الرئيسي، ثم اضغط بحث تلقائي.</p>
+        <button type="button" class="btn btn-outline" id="discoverBtn">🔍 بحث تلقائي عن الجهاز الرئيسي</button>
+        <div id="foundList" class="found-list"></div>
+        <div class="manual">
+          <div class="field">
+            <label for="serverHost">أو اكتب عنوان IP الجهاز الرئيسي يدوياً</label>
+            <input id="serverHost" dir="ltr" placeholder="192.168.1.10" />
+          </div>
+          <div class="field small">
+            <label for="clientPort">المنفذ</label>
+            <input id="clientPort" type="number" min="1" max="65535" dir="ltr" />
+          </div>
+          <button type="button" class="btn btn-outline" id="testBtn">اختبار الاتصال</button>
+        </div>
+        <div id="testResult" class="result hidden"></div>
+      </div>
+
+      <div id="errorBox" class="result error hidden"></div>
+
+      <div class="actions">
+        <button type="button" class="btn btn-primary" id="saveBtn" disabled>حفظ وتشغيل</button>
+        <button type="button" class="btn btn-ghost hidden" id="cancelBtn">رجوع بدون تغيير</button>
+      </div>
+    </div>
+
+    <div class="footer">Spardex Lab LLC — برمجيات تُبنى بعناية • واتساب الدعم: <span dir="ltr">+964 788 317 3489</span></div>
+  </div>
+
+  <script>
+    const api = window.spardexDesktop;
+    const $ = (id) => document.getElementById(id);
+    let mode = null;
+    let testedHostName = '';
+    let defaults = { port: 4590 };
+
+    function esc(s) {
+      return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    function showError(msg) {
+      $('errorBox').textContent = msg;
+      $('errorBox').classList.toggle('hidden', !msg);
+    }
+
+    function selectMode(m) {
+      mode = m;
+      document.querySelectorAll('.role').forEach((b) => b.classList.toggle('active', b.dataset.mode === m));
+      $('serverBox').classList.toggle('hidden', m !== 'server');
+      $('clientBox').classList.toggle('hidden', m !== 'client');
+      if (!$('terminalName').dataset.touched) {
+        $('terminalName').value = m === 'server' ? 'كاشير 1 (رئيسي)' : 'كاشير 2';
+      }
+      $('saveBtn').disabled = false;
+      showError('');
+    }
+
+    function setResult(ok, html) {
+      const el = $('testResult');
+      el.className = `result ${ok ? 'ok' : 'error'}`;
+      el.innerHTML = html;
+    }
+
+    async function testConnection() {
+      const host = $('serverHost').value.trim();
+      const port = Number($('clientPort').value) || defaults.port;
+      if (!host) { setResult(false, 'اكتب عنوان IP الجهاز الرئيسي أولاً'); return false; }
+      setResult(true, 'جارٍ اختبار الاتصال...');
+      const r = await api.testServer(host, port);
+      if (r.ok) {
+        testedHostName = r.data.host_name || '';
+        setResult(true, `✔ تم الاتصال بنجاح بالجهاز <strong>${esc(r.data.host_name)}</strong> — المتجر: <strong>${esc(r.data.store_name)}</strong> — إصدار ${esc(r.data.version)}`);
+        return true;
+      }
+      setResult(false, `✖ تعذّر الاتصال: ${esc(r.error)}`);
+      return false;
+    }
+
+    async function discover() {
+      const btn = $('discoverBtn');
+      btn.disabled = true;
+      btn.textContent = 'جارٍ البحث في الشبكة...';
+      $('foundList').innerHTML = '';
+      const list = await api.discover();
+      btn.disabled = false;
+      btn.textContent = '🔍 بحث تلقائي عن الجهاز الرئيسي';
+      if (!list.length) {
+        $('foundList').innerHTML = '<div class="result error">لم يتم العثور على جهاز رئيسي. تأكد أن البرنامج يعمل عليه كجهاز رئيسي، وأن الجهازين على نفس الشبكة، وأنه مسموح في جدار الحماية. يمكنك كتابة عنوان IP يدوياً.</div>';
+        return;
+      }
+      $('foundList').innerHTML = list.map((s, i) => `
+        <button type="button" class="found" data-i="${i}">
+          <strong>${esc(s.name || s.host_name)}</strong>
+          <span dir="ltr">${esc(s.address)}:${esc(s.port)}</span>
+          <span class="muted">${esc(s.host_name || '')} • v${esc(s.version || '')}</span>
+        </button>`).join('');
+      document.querySelectorAll('.found').forEach((b) => {
+        b.addEventListener('click', () => {
+          const s = list[Number(b.dataset.i)];
+          document.querySelectorAll('.found').forEach((x) => x.classList.toggle('active', x === b));
+          $('serverHost').value = s.address;
+          $('clientPort').value = s.port;
+          testConnection();
+        });
+      });
+      if (list.length === 1) document.querySelector('.found').click();
+    }
+
+    async function save() {
+      showError('');
+      const terminalName = $('terminalName').value.trim();
+      if (!mode) return showError('اختر دور الجهاز أولاً');
+      if (!terminalName) return showError('اكتب اسماً لهذا الجهاز');
+      const cfg = { mode, terminalName };
+      if (mode === 'server') {
+        cfg.port = Number($('serverPort').value) || defaults.port;
+      } else {
+        cfg.serverHost = $('serverHost').value.trim();
+        cfg.port = Number($('clientPort').value) || defaults.port;
+        if (!cfg.serverHost) return showError('ابحث عن الجهاز الرئيسي أو اكتب عنوانه');
+        const ok = await testConnection();
+        if (!ok && !confirm('تعذّر الاتصال بالجهاز الرئيسي الآن. هل تريد حفظ الإعدادات على أي حال؟ (سيحاول البرنامج الاتصال تلقائياً)')) return;
+        cfg.serverHostName = testedHostName;
+      }
+      $('saveBtn').disabled = true;
+      $('saveBtn').textContent = 'جارٍ الحفظ وإعادة التشغيل...';
+      const r = await api.saveConfig(cfg, { firewall: mode === 'server' && $('firewallChk').checked });
+      if (!r.ok) {
+        $('saveBtn').disabled = false;
+        $('saveBtn').textContent = 'حفظ وتشغيل';
+        showError(r.error);
+      }
+    }
+
+    document.addEventListener('DOMContentLoaded', async () => {
+      if (!api) { showError('هذه الشاشة تعمل داخل برنامج سطح المكتب فقط'); return; }
+      const info = await api.getConfig();
+      defaults = info.defaults;
+      $('hostName').textContent = info.hostName;
+      $('ipList').innerHTML = info.addresses.length
+        ? info.addresses.map((a) => esc(a.address)).join('<br/>')
+        : '<span style="color:#ef4444">غير متصل بشبكة</span>';
+      $('serverPort').value = defaults.port;
+      $('clientPort').value = defaults.port;
+      $('firewallRow').classList.toggle('hidden', info.platform !== 'win32');
+      $('terminalName').addEventListener('input', () => { $('terminalName').dataset.touched = '1'; });
+
+      if (info.config) {
+        $('cancelBtn').classList.remove('hidden');
+        $('terminalName').value = info.config.terminalName;
+        $('terminalName').dataset.touched = '1';
+        if (info.config.mode === 'server') $('serverPort').value = info.config.port;
+        else { $('serverHost').value = info.config.serverHost; $('clientPort').value = info.config.port; }
+        selectMode(info.config.mode);
+      }
+
+      document.querySelectorAll('.role').forEach((b) => b.addEventListener('click', () => {
+        selectMode(b.dataset.mode);
+        if (b.dataset.mode === 'client' && !$('serverHost').value) discover();
+      }));
+      $('discoverBtn').addEventListener('click', discover);
+      $('testBtn').addEventListener('click', testConnection);
+      $('saveBtn').addEventListener('click', save);
+      $('cancelBtn').addEventListener('click', () => api.cancelSetup());
+    });
+  </script>
+</body>
+</html>
