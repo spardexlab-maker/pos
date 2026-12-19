@@ -1,0 +1,1275 @@
+const express = require('express');
+const path = require('path');
+const fs = require('fs');
+const crypto = require('crypto');
+const multer = require('multer');
+const bcrypt = require('bcryptjs');
+
+const {
+  DB_PATH,
+  BACKUPS_DIR,
+  UPLOADS_DIR,
+  getDb,
+  closeDb,
+  initDatabase,
+  logActivity,
+  getAllSettings
+} = require('./db/database');
+
+initDatabase();
+
+const app = express();
+const DEFAULT_PORT = Number(process.env.PORT) || 3000;
+fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+
+// In-memory session store
+const sessions = new Map();
+
+// Multer for product/store images
+const storage = multer.diskStorage({
+  destination: (_req, _file, cb) => cb(null, UPLOADS_DIR),
+  filename: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase() || '.png';
+    cb(null, `${Date.now()}-${crypto.randomBytes(4).toString('hex')}${ext}`);
+  }
+});
+const upload = multer({ storage, limits: { fileSize: 10 * 1024 * 1024 } });
+const uploadMemory = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
+
+app.use(express.json({ limit: '10mb' }));
+app.use(express.urlencoded({ extended: true }));
+app.use('/uploads', express.static(UPLOADS_DIR));
+app.use(express.static(path.join(__dirname, 'public')));
+
+// Auth middleware
+function requireAuth(req, res, next) {
+  const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim() || req.query.token;
+  if (!token || !sessions.has(token)) {
+    return res.status(401).json({ error: 'غير مصرح، يرجى تسجيل الدخول' });
+  }
+  const session = sessions.get(token);
+  const db = getDb();
+  const user = db.prepare('SELECT id, full_name, username, role, permissions, last_login FROM users WHERE id = ?').get(session.userId);
+  if (!user) {
+    sessions.delete(token);
+    return res.status(401).json({ error: 'المستخدم غير موجود' });
+  }
+  user.permissions = safeJsonParse(user.permissions, {});
+  req.user = user;
+  req.token = token;
+  next();
+}
+
+function requirePermission(perm) {
+  return (req, res, next) => {
+    if (req.user.role === 'مدير' || req.user.permissions[perm]) return next();
+    return res.status(403).json({ error: 'ليس لديك صلاحية للوصول إلى هذا القسم' });
+  };
+}
+
+function safeJsonParse(str, fallback) {
+  try { return JSON.parse(str); } catch { return fallback; }
+}
+
+function nowLocalString() {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function todayLocalDate() {
+  return nowLocalString().slice(0, 10);
+}
+
+// ==================== PUBLIC ROUTES ====================
+app.get('/api/public/store-info', (_req, res) => {
+  const s = getAllSettings();
+  res.json({
+    store_name: s.store_name || 'متجر SUPER_POS',
+    store_logo: s.store_logo || '',
+    currency_symbol: s.currency_symbol || 'د.ع',
+    hide_decimals: s.hide_decimals === 'true',
+    enable_sound: s.enable_sound !== 'false'
+  });
+});
+
+// ==================== AUTH ROUTES ====================
+app.post('/api/auth/login', (req, res) => {
+  const { username, password } = req.body || {};
+  if (!username || !password) {
+    return res.status(400).json({ error: 'يرجى إدخال اسم المستخدم وكلمة المرور' });
+  }
+  const db = getDb();
+  const user = db.prepare('SELECT * FROM users WHERE username = ?').get(String(username).trim());
+  if (!user || !bcrypt.compareSync(String(password), user.password_hash)) {
+    return res.status(401).json({ error: 'اسم المستخدم أو كلمة المرور غير صحيحة' });
+  }
+
+  const now = nowLocalString();
+  db.prepare('UPDATE users SET last_login = ? WHERE id = ?').run(now, user.id);
+  logActivity(user.id, user.full_name, 'LOGIN', 'User logged in');
+
+  const token = crypto.randomBytes(24).toString('hex');
+  sessions.set(token, { userId: user.id, createdAt: Date.now() });
+
+  res.json({
+    token,
+    user: {
+      id: user.id,
+      full_name: user.full_name,
+      username: user.username,
+      role: user.role,
+      permissions: safeJsonParse(user.permissions, {}),
+      last_login: now
+    }
+  });
+});
+
+app.post('/api/auth/logout', requireAuth, (req, res) => {
+  logActivity(req.user.id, req.user.full_name, 'LOGOUT', 'User logged out');
+  sessions.delete(req.token);
+  res.json({ ok: true });
+});
+
+app.get('/api/auth/me', requireAuth, (req, res) => {
+  res.json({ user: req.user });
+});
+
+// ==================== ALERTS (LOW STOCK + EXPIRY) ====================
+app.get('/api/alerts', requireAuth, (_req, res) => {
+  const db = getDb();
+  const s = getAllSettings();
+  const alertDays = Number(s.expiry_alert_days) || 30;
+  const today = todayLocalDate();
+  const futureDateObj = new Date();
+  futureDateObj.setDate(futureDateObj.getDate() + alertDays);
+  const pad = (n) => String(n).padStart(2, '0');
+  const futureDate = `${futureDateObj.getFullYear()}-${pad(futureDateObj.getMonth() + 1)}-${pad(futureDateObj.getDate())}`;
+
+  const lowStock = db.prepare(`
+    SELECT id, barcode, name, stock, min_stock
+    FROM products
+    WHERE stock <= min_stock
+    ORDER BY stock ASC
+    LIMIT 50
+  `).all();
+
+  const expired = db.prepare(`
+    SELECT id, barcode, name, expiry_date, stock
+    FROM products
+    WHERE expiry_date IS NOT NULL AND expiry_date != '' AND date(expiry_date) < date(?)
+    ORDER BY date(expiry_date) ASC
+    LIMIT 50
+  `).all(today);
+
+  const expiringSoon = db.prepare(`
+    SELECT id, barcode, name, expiry_date, stock
+    FROM products
+    WHERE expiry_date IS NOT NULL AND expiry_date != ''
+      AND date(expiry_date) >= date(?) AND date(expiry_date) <= date(?)
+    ORDER BY date(expiry_date) ASC
+    LIMIT 50
+  `).all(today, futureDate);
+
+  res.json({
+    low_stock: lowStock,
+    expired,
+    expiring_soon: expiringSoon,
+    total_count: lowStock.length + expired.length + expiringSoon.length
+  });
+});
+
+// ==================== CATEGORIES ====================
+app.get('/api/categories', requireAuth, (_req, res) => {
+  const db = getDb();
+  res.json(db.prepare('SELECT * FROM categories ORDER BY id ASC').all());
+});
+
+app.post('/api/categories', requireAuth, requirePermission('products'), (req, res) => {
+  const name = String(req.body?.name || '').trim();
+  if (!name) return res.status(400).json({ error: 'اسم الفئة مطلوب' });
+  const db = getDb();
+  try {
+    const info = db.prepare('INSERT INTO categories (name) VALUES (?)').run(name);
+    logActivity(req.user.id, req.user.full_name, 'ADD_CATEGORY', `Added category: ${name}`);
+    res.status(201).json(db.prepare('SELECT * FROM categories WHERE id = ?').get(info.lastInsertRowid));
+  } catch {
+    res.status(400).json({ error: 'هذه الفئة موجودة بالفعل' });
+  }
+});
+
+app.put('/api/categories/:id', requireAuth, requirePermission('products'), (req, res) => {
+  const name = String(req.body?.name || '').trim();
+  if (!name) return res.status(400).json({ error: 'اسم الفئة مطلوب' });
+  const db = getDb();
+  try {
+    db.prepare('UPDATE categories SET name = ? WHERE id = ?').run(name, req.params.id);
+    logActivity(req.user.id, req.user.full_name, 'EDIT_CATEGORY', `Updated category #${req.params.id} to ${name}`);
+    res.json({ id: Number(req.params.id), name });
+  } catch {
+    res.status(400).json({ error: 'اسم الفئة مستخدم بالفعل' });
+  }
+});
+
+app.delete('/api/categories/:id', requireAuth, requirePermission('products'), (req, res) => {
+  const db = getDb();
+  const cat = db.prepare('SELECT name FROM categories WHERE id = ?').get(req.params.id);
+  db.prepare('DELETE FROM categories WHERE id = ?').run(req.params.id);
+  if (cat) logActivity(req.user.id, req.user.full_name, 'DELETE_CATEGORY', `Deleted category: ${cat.name}`);
+  res.json({ ok: true });
+});
+
+// ==================== SUPPLIERS ====================
+app.get('/api/suppliers', requireAuth, (_req, res) => {
+  const db = getDb();
+  res.json(db.prepare('SELECT * FROM suppliers ORDER BY id DESC').all());
+});
+
+app.post('/api/suppliers', requireAuth, requirePermission('products'), (req, res) => {
+  const { name, phone, address, notes } = req.body || {};
+  if (!name || !String(name).trim()) return res.status(400).json({ error: 'اسم المورد مطلوب' });
+  const db = getDb();
+  const info = db.prepare('INSERT INTO suppliers (name, phone, address, notes) VALUES (?, ?, ?, ?)').run(
+    String(name).trim(),
+    String(phone || '').trim(),
+    String(address || '').trim(),
+    String(notes || '').trim()
+  );
+  logActivity(req.user.id, req.user.full_name, 'ADD_SUPPLIER', `Added supplier: ${name}`);
+  res.status(201).json(db.prepare('SELECT * FROM suppliers WHERE id = ?').get(info.lastInsertRowid));
+});
+
+app.put('/api/suppliers/:id', requireAuth, requirePermission('products'), (req, res) => {
+  const { name, phone, address, notes } = req.body || {};
+  if (!name || !String(name).trim()) return res.status(400).json({ error: 'اسم المورد مطلوب' });
+  const db = getDb();
+  db.prepare('UPDATE suppliers SET name = ?, phone = ?, address = ?, notes = ? WHERE id = ?').run(
+    String(name).trim(), String(phone || '').trim(), String(address || '').trim(), String(notes || '').trim(), req.params.id
+  );
+  res.json(db.prepare('SELECT * FROM suppliers WHERE id = ?').get(req.params.id));
+});
+
+app.delete('/api/suppliers/:id', requireAuth, requirePermission('products'), (req, res) => {
+  const db = getDb();
+  db.prepare('DELETE FROM suppliers WHERE id = ?').run(req.params.id);
+  res.json({ ok: true });
+});
+
+// ==================== PRODUCTS ====================
+app.get('/api/products/template-csv', requireAuth, (_req, res) => {
+  const lines = [
+    'barcode,name,category,price,cost,stock,min_stock,expiry_date',
+    '100001,بيبسي 330مل,مشروبات,1000,750,50,10,2027-06-30',
+    '100002,برجر دجاج,وجبات,5000,3000,30,5,'
+  ];
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="products_template.csv"');
+  res.send('\uFEFF' + lines.join('\n'));
+});
+
+function parseCsvLine(line) {
+  const result = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') { cur += '"'; i++; }
+      else inQuotes = !inQuotes;
+    } else if ((ch === ',' || ch === ';') && !inQuotes) {
+      result.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  result.push(cur.trim());
+  return result;
+}
+
+app.post('/api/products/import-csv', requireAuth, requirePermission('products'), uploadMemory.single('file'), (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'يرجى اختيار ملف CSV' });
+  const raw = req.file.buffer.toString('utf8').replace(/^\uFEFF/, '');
+  const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (lines.length < 2) return res.status(400).json({ error: 'الملف فارغ أو لا يحتوي على بيانات' });
+
+  const db = getDb();
+  let imported = 0;
+  let updated = 0;
+  const errors = [];
+
+  const getCat = db.prepare('SELECT id FROM categories WHERE name = ?');
+  const insCat = db.prepare('INSERT INTO categories (name) VALUES (?)');
+  const getProd = db.prepare('SELECT * FROM products WHERE barcode = ?');
+  const insProd = db.prepare(`
+    INSERT INTO products (barcode, name, category_id, price, cost, stock, min_stock, expiry_date)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  const updProd = db.prepare(`
+    UPDATE products SET name = ?, category_id = ?, price = ?, cost = ?, stock = ?, min_stock = ?, expiry_date = ?
+    WHERE id = ?
+  `);
+  const insMove = db.prepare(`
+    INSERT INTO stock_movements (product_id, type, quantity, balance_after, reason, user_id, user_name)
+    VALUES (?, 'Import', ?, ?, 'استيراد CSV', ?, ?)
+  `);
+
+  db.exec('BEGIN');
+  try {
+    for (let i = 1; i < lines.length; i++) {
+      const cols = parseCsvLine(lines[i]);
+      const barcode = cols[0] || '';
+      const name = cols[1] || '';
+      const categoryName = cols[2] || '';
+      const price = Number(cols[3]) || 0;
+      const cost = Number(cols[4]) || 0;
+      const stock = Number(cols[5]) || 0;
+      const minStock = cols[6] !== undefined && cols[6] !== '' ? Number(cols[6]) : 5;
+      const expiryDate = cols[7] || '';
+
+      if (!barcode || !name) {
+        errors.push(`سطر ${i + 1}: الباركود أو الاسم مفقود`);
+        continue;
+      }
+
+      let catId = null;
+      if (categoryName) {
+        const foundCat = getCat.get(categoryName);
+        if (foundCat) catId = foundCat.id;
+        else catId = insCat.run(categoryName).lastInsertRowid;
+      }
+
+      const existing = getProd.get(barcode);
+      if (existing) {
+        updProd.run(name, catId ?? existing.category_id, price, cost, stock, minStock, expiryDate, existing.id);
+        updated++;
+      } else {
+        const info = insProd.run(barcode, name, catId, price, cost, stock, minStock, expiryDate);
+        if (stock !== 0) {
+          insMove.run(info.lastInsertRowid, stock, stock, req.user.id, req.user.full_name);
+        }
+        imported++;
+      }
+    }
+    db.exec('COMMIT');
+    logActivity(req.user.id, req.user.full_name, 'IMPORT_CSV', `Imported ${imported}, updated ${updated} products`);
+    res.json({ imported, updated, errors });
+  } catch (err) {
+    db.exec('ROLLBACK');
+    res.status(500).json({ error: `فشل الاستيراد: ${err.message}` });
+  }
+});
+
+app.get('/api/products', requireAuth, (req, res) => {
+  const db = getDb();
+  const { category_id, search } = req.query;
+  let sql = `
+    SELECT p.*, c.name AS category_name, s.name AS supplier_name
+    FROM products p
+    LEFT JOIN categories c ON p.category_id = c.id
+    LEFT JOIN suppliers s ON p.supplier_id = s.id
+    WHERE 1=1
+  `;
+  const params = [];
+  if (category_id && category_id !== 'all') {
+    sql += ' AND p.category_id = ?';
+    params.push(Number(category_id));
+  }
+  if (search && String(search).trim()) {
+    sql += ' AND (p.name LIKE ? OR p.barcode LIKE ?)';
+    const q = `%${String(search).trim()}%`;
+    params.push(q, q);
+  }
+  sql += ' ORDER BY p.id ASC';
+  const products = db.prepare(sql).all(...params);
+
+  const variants = db.prepare('SELECT * FROM product_variants ORDER BY id ASC').all();
+  const variantMap = new Map();
+  for (const v of variants) {
+    if (!variantMap.has(v.product_id)) variantMap.set(v.product_id, []);
+    variantMap.get(v.product_id).push(v);
+  }
+  for (const p of products) {
+    p.variants = variantMap.get(p.id) || [];
+  }
+  res.json(products);
+});
+
+app.post('/api/products', requireAuth, requirePermission('products'), upload.single('image'), (req, res) => {
+  const db = getDb();
+  const { barcode, name, category_id, supplier_id, price, cost, stock, min_stock, expiry_date } = req.body || {};
+  if (!barcode || !name) {
+    return res.status(400).json({ error: 'الباركود واسم المنتج مطلوبان' });
+  }
+  const imagePath = req.file ? `/uploads/${req.file.filename}` : '';
+  const numPrice = Number(price) || 0;
+  const numCost = Number(cost) || 0;
+  const numStock = Number(stock) || 0;
+  const numMinStock = min_stock !== undefined && min_stock !== '' ? Number(min_stock) : 5;
+
+  try {
+    const info = db.prepare(`
+      INSERT INTO products (barcode, name, category_id, supplier_id, price, cost, stock, min_stock, expiry_date, image)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      String(barcode).trim(),
+      String(name).trim(),
+      category_id ? Number(category_id) : null,
+      supplier_id ? Number(supplier_id) : null,
+      numPrice, numCost, numStock, numMinStock,
+      String(expiry_date || '').trim(),
+      imagePath
+    );
+    const productId = info.lastInsertRowid;
+
+    if (numStock !== 0) {
+      db.prepare(`
+        INSERT INTO stock_movements (product_id, type, quantity, balance_after, reason, user_id, user_name)
+        VALUES (?, 'Initial', ?, ?, 'Initial Stock', ?, ?)
+      `).run(productId, numStock, numStock, req.user.id, req.user.full_name);
+    }
+
+    logActivity(req.user.id, req.user.full_name, 'ADD_PRODUCT', `Added ${name}`);
+    res.status(201).json(db.prepare('SELECT * FROM products WHERE id = ?').get(productId));
+  } catch {
+    res.status(400).json({ error: 'الباركود مستخدم لمنتج آخر بالفعل' });
+  }
+});
+
+app.put('/api/products/:id', requireAuth, requirePermission('products'), upload.single('image'), (req, res) => {
+  const db = getDb();
+  const existing = db.prepare('SELECT * FROM products WHERE id = ?').get(req.params.id);
+  if (!existing) return res.status(404).json({ error: 'المنتج غير موجود' });
+
+  const { barcode, name, category_id, supplier_id, price, cost, stock, min_stock, expiry_date } = req.body || {};
+  const imagePath = req.file ? `/uploads/${req.file.filename}` : existing.image;
+  const newStock = stock !== undefined && stock !== '' ? Number(stock) : existing.stock;
+
+  try {
+    db.prepare(`
+      UPDATE products
+      SET barcode = ?, name = ?, category_id = ?, supplier_id = ?, price = ?, cost = ?, stock = ?, min_stock = ?, expiry_date = ?, image = ?
+      WHERE id = ?
+    `).run(
+      String(barcode || existing.barcode).trim(),
+      String(name || existing.name).trim(),
+      category_id ? Number(category_id) : null,
+      supplier_id ? Number(supplier_id) : null,
+      Number(price ?? existing.price),
+      Number(cost ?? existing.cost),
+      newStock,
+      Number(min_stock ?? existing.min_stock),
+      expiry_date !== undefined ? String(expiry_date).trim() : (existing.expiry_date || ''),
+      imagePath,
+      existing.id
+    );
+
+    if (newStock !== existing.stock) {
+      const diff = newStock - existing.stock;
+      db.prepare(`
+        INSERT INTO stock_movements (product_id, type, quantity, balance_after, reason, user_id, user_name)
+        VALUES (?, 'تسوية', ?, ?, 'تعديل بيانات المنتج', ?, ?)
+      `).run(existing.id, diff, newStock, req.user.id, req.user.full_name);
+    }
+
+    logActivity(req.user.id, req.user.full_name, 'EDIT_PRODUCT', `Updated ${name || existing.name}`);
+    res.json(db.prepare('SELECT * FROM products WHERE id = ?').get(existing.id));
+  } catch {
+    res.status(400).json({ error: 'الباركود مستخدم لمنتج آخر بالفعل' });
+  }
+});
+
+app.delete('/api/products/:id', requireAuth, requirePermission('products'), (req, res) => {
+  const db = getDb();
+  const existing = db.prepare('SELECT name FROM products WHERE id = ?').get(req.params.id);
+  db.prepare('DELETE FROM products WHERE id = ?').run(req.params.id);
+  if (existing) logActivity(req.user.id, req.user.full_name, 'DELETE_PRODUCT', `Deleted ${existing.name}`);
+  res.json({ ok: true });
+});
+
+app.post('/api/products/:id/adjust-stock', requireAuth, requirePermission('products'), (req, res) => {
+  const db = getDb();
+  const product = db.prepare('SELECT * FROM products WHERE id = ?').get(req.params.id);
+  if (!product) return res.status(404).json({ error: 'المنتج غير موجود' });
+
+  const { type, quantity, reason } = req.body || {};
+  const qty = Number(quantity);
+  if (!Number.isFinite(qty) || qty === 0) return res.status(400).json({ error: 'يرجى إدخال كمية صحيحة' });
+
+  let delta = qty;
+  let typeLabel = 'تسوية';
+  if (type === 'purchase') { delta = Math.abs(qty); typeLabel = 'شراء'; }
+  else if (type === 'return') { delta = Math.abs(qty); typeLabel = 'مرتجع'; }
+  else if (type === 'damaged') { delta = -Math.abs(qty); typeLabel = 'تالف'; }
+  else if (type === 'lost') { delta = -Math.abs(qty); typeLabel = 'فقدان'; }
+
+  const newStock = Math.max(0, Number(product.stock) + delta);
+  db.prepare('UPDATE products SET stock = ? WHERE id = ?').run(newStock, product.id);
+  db.prepare(`
+    INSERT INTO stock_movements (product_id, type, quantity, balance_after, reason, user_id, user_name)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(product.id, typeLabel, delta, newStock, String(reason || '').trim() || typeLabel, req.user.id, req.user.full_name);
+
+  logActivity(req.user.id, req.user.full_name, 'STOCK_ADJUST', `${product.name} (${delta > 0 ? '+' : ''}${delta})`);
+  res.json({ stock: newStock });
+});
+
+app.get('/api/products/:id/details', requireAuth, (req, res) => {
+  const db = getDb();
+  const product = db.prepare('SELECT * FROM products WHERE id = ?').get(req.params.id);
+  if (!product) return res.status(404).json({ error: 'المنتج غير موجود' });
+  const variants = db.prepare('SELECT * FROM product_variants WHERE product_id = ? ORDER BY id ASC').all(product.id);
+  const movements = db.prepare('SELECT * FROM stock_movements WHERE product_id = ? ORDER BY id DESC LIMIT 100').all(product.id);
+  res.json({ product, variants, movements });
+});
+
+app.post('/api/products/:id/variants', requireAuth, requirePermission('products'), (req, res) => {
+  const db = getDb();
+  const { name, barcode, price, stock } = req.body || {};
+  if (!name || !String(name).trim()) return res.status(400).json({ error: 'وصف المتغير مطلوب' });
+  const info = db.prepare(`
+    INSERT INTO product_variants (product_id, name, barcode, price, stock)
+    VALUES (?, ?, ?, ?, ?)
+  `).run(req.params.id, String(name).trim(), String(barcode || '').trim(), Number(price) || 0, Number(stock) || 0);
+  res.status(201).json(db.prepare('SELECT * FROM product_variants WHERE id = ?').get(info.lastInsertRowid));
+});
+
+app.delete('/api/products/:id/variants/:variantId', requireAuth, requirePermission('products'), (req, res) => {
+  const db = getDb();
+  db.prepare('DELETE FROM product_variants WHERE id = ? AND product_id = ?').run(req.params.variantId, req.params.id);
+  res.json({ ok: true });
+});
+
+// ==================== SALES & RETURNS ====================
+app.post('/api/sales', requireAuth, requirePermission('pos'), (req, res) => {
+  const db = getDb();
+  const { items, discount, payment_method, customer_name, paid_amount } = req.body || {};
+  if (!Array.isArray(items) || items.length === 0) {
+    return res.status(400).json({ error: 'السلة فارغة' });
+  }
+
+  let subtotal = 0;
+  let totalCost = 0;
+  const preparedItems = [];
+
+  for (const item of items) {
+    const qty = Number(item.quantity) || 0;
+    if (qty <= 0) continue;
+    const prod = db.prepare(`
+      SELECT p.*, c.name AS category_name
+      FROM products p LEFT JOIN categories c ON p.category_id = c.id
+      WHERE p.id = ?
+    `).get(item.product_id);
+    if (!prod) continue;
+
+    let unitPrice = Number(prod.price);
+    let unitCost = Number(prod.cost);
+    let displayName = prod.name;
+    let barcode = prod.barcode;
+    let variantId = null;
+
+    if (item.variant_id) {
+      const v = db.prepare('SELECT * FROM product_variants WHERE id = ? AND product_id = ?').get(item.variant_id, prod.id);
+      if (v) {
+        variantId = v.id;
+        unitPrice = Number(v.price) || unitPrice;
+        displayName = `${prod.name} (${v.name})`;
+        barcode = v.barcode || barcode;
+      }
+    }
+
+    const lineTotal = unitPrice * qty;
+    subtotal += lineTotal;
+    totalCost += unitCost * qty;
+
+    preparedItems.push({
+      product_id: prod.id,
+      variant_id: variantId,
+      product_name: displayName,
+      barcode,
+      category_id: prod.category_id,
+      category_name: prod.category_name || 'غير مصنف',
+      quantity: qty,
+      unit_price: unitPrice,
+      unit_cost: unitCost,
+      line_total: lineTotal
+    });
+  }
+
+  if (preparedItems.length === 0) {
+    return res.status(400).json({ error: 'لا توجد أصناف صالحة في السلة' });
+  }
+
+  const numDiscount = Math.max(0, Math.min(subtotal, Number(discount) || 0));
+  const netTotal = Math.max(0, subtotal - numDiscount);
+  const profit = netTotal - totalCost;
+  const payMethod = payment_method === 'بطاقة' ? 'بطاقة' : 'نقد';
+  const numPaid = payMethod === 'نقد' && Number(paid_amount) > 0 ? Number(paid_amount) : netTotal;
+  const changeAmount = payMethod === 'نقد' ? Math.max(0, numPaid - netTotal) : 0;
+  const custName = String(customer_name || 'عميل نقدي').trim() || 'عميل نقدي';
+
+  const lastInv = db.prepare('SELECT MAX(invoice_number) AS max_num FROM sales').get();
+  const invoiceNumber = (lastInv?.max_num || 0) + 1;
+  const createdAt = nowLocalString();
+
+  db.exec('BEGIN');
+  try {
+    const saleInfo = db.prepare(`
+      INSERT INTO sales (invoice_number, subtotal, discount, net_total, total_cost, profit, paid_amount, change_amount, status, payment_method, customer_name, user_id, user_name, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'مكتمل', ?, ?, ?, ?, ?)
+    `).run(invoiceNumber, subtotal, numDiscount, netTotal, totalCost, profit, numPaid, changeAmount, payMethod, custName, req.user.id, req.user.full_name, createdAt);
+
+    const saleId = saleInfo.lastInsertRowid;
+    const insertItem = db.prepare(`
+      INSERT INTO sale_items (sale_id, product_id, variant_id, product_name, barcode, category_id, category_name, quantity, returned_qty, unit_price, unit_cost, line_total)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+    `);
+    const updateProdStock = db.prepare('UPDATE products SET stock = MAX(0, stock - ?) WHERE id = ?');
+    const updateVarStock = db.prepare('UPDATE product_variants SET stock = MAX(0, stock - ?) WHERE id = ?');
+    const insertMove = db.prepare(`
+      INSERT INTO stock_movements (product_id, type, quantity, balance_after, reason, user_id, user_name, created_at)
+      VALUES (?, 'Sale', ?, ?, ?, ?, ?, ?)
+    `);
+
+    for (const it of preparedItems) {
+      insertItem.run(
+        saleId, it.product_id, it.variant_id, it.product_name, it.barcode,
+        it.category_id, it.category_name, it.quantity, it.unit_price, it.unit_cost, it.line_total
+      );
+      if (it.variant_id) updateVarStock.run(it.quantity, it.variant_id);
+      updateProdStock.run(it.quantity, it.product_id);
+      const updated = db.prepare('SELECT stock FROM products WHERE id = ?').get(it.product_id);
+      insertMove.run(
+        it.product_id, -it.quantity, updated ? updated.stock : 0,
+        `فاتورة #${invoiceNumber}`, req.user.id, req.user.full_name, createdAt
+      );
+    }
+
+    db.exec('COMMIT');
+
+    logActivity(req.user.id, req.user.full_name, 'SALE', `Sale #${invoiceNumber} - Net: ${netTotal}`);
+
+    const sale = db.prepare('SELECT * FROM sales WHERE id = ?').get(saleId);
+    const saleItems = db.prepare('SELECT * FROM sale_items WHERE sale_id = ?').all(saleId);
+    const settings = getAllSettings();
+    res.status(201).json({ sale, items: saleItems, settings });
+  } catch (err) {
+    db.exec('ROLLBACK');
+    console.error('Sale error:', err);
+    res.status(500).json({ error: 'حدث خطأ أثناء حفظ الفاتورة' });
+  }
+});
+
+app.get('/api/sales/:id', requireAuth, (req, res) => {
+  const db = getDb();
+  const sale = db.prepare('SELECT * FROM sales WHERE id = ?').get(req.params.id);
+  if (!sale) return res.status(404).json({ error: 'الفاتورة غير موجودة' });
+  const items = db.prepare('SELECT * FROM sale_items WHERE sale_id = ?').all(sale.id);
+  const returns = db.prepare('SELECT * FROM sales_returns WHERE sale_id = ? ORDER BY id DESC').all(sale.id);
+  const settings = getAllSettings();
+  res.json({ sale, items, returns, settings });
+});
+
+app.post('/api/sales/:id/return', requireAuth, (req, res) => {
+  const db = getDb();
+  const sale = db.prepare('SELECT * FROM sales WHERE id = ?').get(req.params.id);
+  if (!sale) return res.status(404).json({ error: 'الفاتورة غير موجودة' });
+
+  const { items, reason } = req.body || {};
+  if (!Array.isArray(items) || items.length === 0) {
+    return res.status(400).json({ error: 'يرجى تحديد صنف واحد على الأقل للإرجاع' });
+  }
+
+  let totalRefund = 0;
+  let totalReturnedCost = 0;
+  const createdAt = nowLocalString();
+
+  db.exec('BEGIN');
+  try {
+    for (const reqItem of items) {
+      const retQty = Number(reqItem.return_qty) || 0;
+      if (retQty <= 0) continue;
+
+      const si = db.prepare('SELECT * FROM sale_items WHERE id = ? AND sale_id = ?').get(reqItem.sale_item_id, sale.id);
+      if (!si) continue;
+
+      const remaining = Number(si.quantity) - Number(si.returned_qty || 0);
+      const actualRet = Math.min(retQty, remaining);
+      if (actualRet <= 0) continue;
+
+      const refundPart = actualRet * Number(si.unit_price);
+      const costPart = actualRet * Number(si.unit_cost || 0);
+      totalRefund += refundPart;
+      totalReturnedCost += costPart;
+
+      db.prepare('UPDATE sale_items SET returned_qty = returned_qty + ? WHERE id = ?').run(actualRet, si.id);
+
+      if (si.product_id) {
+        db.prepare('UPDATE products SET stock = stock + ? WHERE id = ?').run(actualRet, si.product_id);
+        if (si.variant_id) {
+          db.prepare('UPDATE product_variants SET stock = stock + ? WHERE id = ?').run(actualRet, si.variant_id);
+        }
+        const updated = db.prepare('SELECT stock FROM products WHERE id = ?').get(si.product_id);
+        db.prepare(`
+          INSERT INTO stock_movements (product_id, type, quantity, balance_after, reason, user_id, user_name, created_at)
+          VALUES (?, 'مرتجع مبيعات', ?, ?, ?, ?, ?, ?)
+        `).run(
+          si.product_id, actualRet, updated ? updated.stock : 0,
+          `مرتجع فاتورة #${sale.invoice_number}${reason ? ' - ' + reason : ''}`,
+          req.user.id, req.user.full_name, createdAt
+        );
+      }
+    }
+
+    if (totalRefund <= 0) {
+      db.exec('ROLLBACK');
+      return res.status(400).json({ error: 'لا توجد كميات قابلة للإرجاع' });
+    }
+
+    const allItems = db.prepare('SELECT quantity, returned_qty FROM sale_items WHERE sale_id = ?').all(sale.id);
+    const fullyReturned = allItems.every((x) => Number(x.returned_qty) >= Number(x.quantity));
+    const newStatus = fullyReturned ? 'مرتجع كلي' : 'مرتجع جزئي';
+    const newNet = Math.max(0, Number(sale.net_total) - totalRefund);
+    const newCost = Math.max(0, Number(sale.total_cost) - totalReturnedCost);
+    const newProfit = newNet - newCost;
+
+    db.prepare('UPDATE sales SET net_total = ?, total_cost = ?, profit = ?, status = ? WHERE id = ?')
+      .run(newNet, newCost, newProfit, newStatus, sale.id);
+
+    db.prepare(`
+      INSERT INTO sales_returns (sale_id, invoice_number, total_refund, reason, user_id, user_name, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(sale.id, sale.invoice_number, totalRefund, String(reason || '').trim(), req.user.id, req.user.full_name, createdAt);
+
+    db.exec('COMMIT');
+
+    logActivity(req.user.id, req.user.full_name, 'SALE_RETURN', `Return on #${sale.invoice_number} - Refund: ${totalRefund}`);
+    res.json({ ok: true, total_refund: totalRefund, status: newStatus });
+  } catch (err) {
+    db.exec('ROLLBACK');
+    res.status(500).json({ error: `فشل تنفيذ المرتجع: ${err.message}` });
+  }
+});
+
+// ==================== HELD CARTS ====================
+app.get('/api/held-carts', requireAuth, (_req, res) => {
+  const db = getDb();
+  const rows = db.prepare('SELECT * FROM held_carts ORDER BY id DESC').all();
+  res.json(rows.map((r) => ({ ...r, items: safeJsonParse(r.items_json, []) })));
+});
+
+app.post('/api/held-carts', requireAuth, requirePermission('pos'), (req, res) => {
+  const { items, discount, payment_method, note } = req.body || {};
+  if (!Array.isArray(items) || items.length === 0) return res.status(400).json({ error: 'السلة فارغة' });
+  const db = getDb();
+  const info = db.prepare(`
+    INSERT INTO held_carts (note, items_json, discount, payment_method, user_id, user_name)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `).run(String(note || '').trim(), JSON.stringify(items), Number(discount) || 0, payment_method || 'نقد', req.user.id, req.user.full_name);
+  res.status(201).json({ id: info.lastInsertRowid });
+});
+
+app.delete('/api/held-carts/:id', requireAuth, requirePermission('pos'), (req, res) => {
+  const db = getDb();
+  db.prepare('DELETE FROM held_carts WHERE id = ?').run(req.params.id);
+  res.json({ ok: true });
+});
+
+// ==================== EXPENSES ====================
+app.get('/api/expenses', requireAuth, requirePermission('expenses'), (req, res) => {
+  const db = getDb();
+  const { from, to, category } = req.query;
+  const clauses = ['1=1'];
+  const params = [];
+  if (from) { clauses.push('date(expense_date) >= date(?)'); params.push(from); }
+  if (to) { clauses.push('date(expense_date) <= date(?)'); params.push(to); }
+  if (category && category !== 'all') { clauses.push('category = ?'); params.push(category); }
+
+  const where = clauses.join(' AND ');
+  const rows = db.prepare(`SELECT * FROM expenses WHERE ${where} ORDER BY date(expense_date) DESC, id DESC`).all(...params);
+  const filteredTotal = rows.reduce((s, r) => s + Number(r.amount || 0), 0);
+
+  const today = todayLocalDate();
+  const monthStart = today.slice(0, 7) + '-01';
+  const todayTotal = db.prepare('SELECT COALESCE(SUM(amount), 0) AS total FROM expenses WHERE date(expense_date) = date(?)').get(today).total;
+  const monthTotal = db.prepare('SELECT COALESCE(SUM(amount), 0) AS total FROM expenses WHERE date(expense_date) >= date(?)').get(monthStart).total;
+
+  res.json({
+    rows,
+    summary: {
+      today_total: todayTotal,
+      month_total: monthTotal,
+      filtered_total: filteredTotal
+    }
+  });
+});
+
+app.post('/api/expenses', requireAuth, requirePermission('expenses'), (req, res) => {
+  const { title, category, amount, expense_date, notes } = req.body || {};
+  if (!title || !String(title).trim()) return res.status(400).json({ error: 'عنوان المصروف مطلوب' });
+  const numAmount = Number(amount);
+  if (!Number.isFinite(numAmount) || numAmount <= 0) return res.status(400).json({ error: 'يرجى إدخال مبلغ صحيح أكبر من صفر' });
+
+  const db = getDb();
+  const expDate = String(expense_date || todayLocalDate()).trim() || todayLocalDate();
+  const cat = String(category || 'أخرى').trim() || 'أخرى';
+  const info = db.prepare(`
+    INSERT INTO expenses (title, category, amount, expense_date, notes, user_id, user_name)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(String(title).trim(), cat, numAmount, expDate, String(notes || '').trim(), req.user.id, req.user.full_name);
+
+  logActivity(req.user.id, req.user.full_name, 'ADD_EXPENSE', `${title} (${cat}) - ${numAmount}`);
+  res.status(201).json(db.prepare('SELECT * FROM expenses WHERE id = ?').get(info.lastInsertRowid));
+});
+
+app.put('/api/expenses/:id', requireAuth, requirePermission('expenses'), (req, res) => {
+  const { title, category, amount, expense_date, notes } = req.body || {};
+  if (!title || !String(title).trim()) return res.status(400).json({ error: 'عنوان المصروف مطلوب' });
+  const numAmount = Number(amount);
+  if (!Number.isFinite(numAmount) || numAmount <= 0) return res.status(400).json({ error: 'يرجى إدخال مبلغ صحيح' });
+
+  const db = getDb();
+  db.prepare(`
+    UPDATE expenses SET title = ?, category = ?, amount = ?, expense_date = ?, notes = ?
+    WHERE id = ?
+  `).run(
+    String(title).trim(),
+    String(category || 'أخرى').trim(),
+    numAmount,
+    String(expense_date || todayLocalDate()).trim(),
+    String(notes || '').trim(),
+    req.params.id
+  );
+  logActivity(req.user.id, req.user.full_name, 'EDIT_EXPENSE', `Updated expense #${req.params.id}: ${title} - ${numAmount}`);
+  res.json(db.prepare('SELECT * FROM expenses WHERE id = ?').get(req.params.id));
+});
+
+app.delete('/api/expenses/:id', requireAuth, requirePermission('expenses'), (req, res) => {
+  const db = getDb();
+  const existing = db.prepare('SELECT title, amount FROM expenses WHERE id = ?').get(req.params.id);
+  db.prepare('DELETE FROM expenses WHERE id = ?').run(req.params.id);
+  if (existing) logActivity(req.user.id, req.user.full_name, 'DELETE_EXPENSE', `Deleted expense: ${existing.title} (${existing.amount})`);
+  res.json({ ok: true });
+});
+
+// ==================== REPORTS ====================
+function buildSalesWhere(query) {
+  const clauses = ['1=1'];
+  const params = [];
+  if (query.from) { clauses.push('date(s.created_at) >= date(?)'); params.push(query.from); }
+  if (query.to) { clauses.push('date(s.created_at) <= date(?)'); params.push(query.to); }
+  if (query.user_id && query.user_id !== 'all') { clauses.push('s.user_id = ?'); params.push(Number(query.user_id)); }
+  if (query.payment_method && query.payment_method !== 'all') { clauses.push('s.payment_method = ?'); params.push(query.payment_method); }
+  return { where: clauses.join(' AND '), params };
+}
+
+app.get('/api/reports/overview', requireAuth, requirePermission('reports'), (req, res) => {
+  const db = getDb();
+  const { where, params } = buildSalesWhere(req.query);
+
+  const kpi = db.prepare(`
+    SELECT
+      COALESCE(SUM(s.net_total), 0) AS total_sales,
+      COALESCE(SUM(s.profit), 0) AS total_profit,
+      COUNT(s.id) AS invoice_count
+    FROM sales s
+    WHERE ${where}
+  `).get(...params);
+
+  const lowStockCount = db.prepare('SELECT COUNT(*) AS cnt FROM products WHERE stock <= min_stock').get().cnt;
+
+  // Expenses in selected date range
+  const expClauses = ['1=1'];
+  const expParams = [];
+  if (req.query.from) { expClauses.push('date(expense_date) >= date(?)'); expParams.push(req.query.from); }
+  if (req.query.to) { expClauses.push('date(expense_date) <= date(?)'); expParams.push(req.query.to); }
+  if (req.query.user_id && req.query.user_id !== 'all') { expClauses.push('user_id = ?'); expParams.push(Number(req.query.user_id)); }
+  const expWhere = expClauses.join(' AND ');
+
+  const totalExpenses = db.prepare(`SELECT COALESCE(SUM(amount), 0) AS total FROM expenses WHERE ${expWhere}`).get(...expParams).total;
+  const expensesList = db.prepare(`SELECT * FROM expenses WHERE ${expWhere} ORDER BY date(expense_date) DESC, id DESC LIMIT 300`).all(...expParams);
+  const expensesByCategory = db.prepare(`
+    SELECT category, COUNT(id) AS count, COALESCE(SUM(amount), 0) AS total
+    FROM expenses WHERE ${expWhere}
+    GROUP BY category ORDER BY total DESC
+  `).all(...expParams);
+
+  const dailySales = db.prepare(`
+    SELECT date(s.created_at) AS day, COALESCE(SUM(s.net_total), 0) AS total
+    FROM sales s
+    WHERE ${where}
+    GROUP BY date(s.created_at)
+    ORDER BY day ASC
+  `).all(...params);
+
+  const byProduct = db.prepare(`
+    SELECT
+      si.barcode,
+      si.product_name,
+      SUM(si.quantity - COALESCE(si.returned_qty, 0)) AS quantity,
+      SUM((si.quantity - COALESCE(si.returned_qty, 0)) * si.unit_price) AS revenue
+    FROM sale_items si
+    JOIN sales s ON si.sale_id = s.id
+    WHERE ${where}
+    GROUP BY si.product_id, si.product_name, si.barcode
+    HAVING quantity > 0
+    ORDER BY revenue DESC
+  `).all(...params);
+
+  const byCategory = db.prepare(`
+    SELECT
+      COALESCE(si.category_name, 'غير مصنف') AS category_name,
+      COUNT(DISTINCT si.sale_id) AS operations_count,
+      SUM((si.quantity - COALESCE(si.returned_qty, 0)) * si.unit_price) AS revenue
+    FROM sale_items si
+    JOIN sales s ON si.sale_id = s.id
+    WHERE ${where}
+    GROUP BY COALESCE(si.category_name, 'غير مصنف')
+    HAVING revenue > 0
+    ORDER BY revenue DESC
+  `).all(...params);
+
+  const bestCashier = db.prepare(`
+    SELECT s.user_name, COALESCE(SUM(s.net_total), 0) AS total
+    FROM sales s
+    WHERE ${where}
+    GROUP BY s.user_id, s.user_name
+    ORDER BY total DESC
+    LIMIT 1
+  `).get(...params) || null;
+
+  const inventory = db.prepare(`
+    SELECT p.id, p.barcode, p.name, COALESCE(c.name, 'غير مصنف') AS category_name,
+           p.cost, p.price, p.stock, p.min_stock, p.expiry_date
+    FROM products p
+    LEFT JOIN categories c ON p.category_id = c.id
+    ORDER BY p.stock ASC, p.id ASC
+  `).all();
+
+  const invoices = db.prepare(`
+    SELECT s.*
+    FROM sales s
+    WHERE ${where}
+    ORDER BY s.id DESC
+    LIMIT 500
+  `).all(...params);
+
+  const actClauses = ['1=1'];
+  const actParams = [];
+  if (req.query.from) { actClauses.push('date(created_at) >= date(?)'); actParams.push(req.query.from); }
+  if (req.query.to) { actClauses.push('date(created_at) <= date(?)'); actParams.push(req.query.to); }
+  if (req.query.user_id && req.query.user_id !== 'all') { actClauses.push('user_id = ?'); actParams.push(Number(req.query.user_id)); }
+  const activity = db.prepare(`
+    SELECT * FROM activity_logs
+    WHERE ${actClauses.join(' AND ')}
+    ORDER BY id DESC
+    LIMIT 300
+  `).all(...actParams);
+
+  const netProfit = Number(kpi.total_profit) - Number(totalExpenses);
+
+  res.json({
+    kpi: {
+      total_sales: kpi.total_sales,
+      total_profit: kpi.total_profit,
+      total_expenses: totalExpenses,
+      net_profit: netProfit,
+      invoice_count: kpi.invoice_count,
+      low_stock_count: lowStockCount
+    },
+    dailySales, byProduct, byCategory, bestCashier, inventory, invoices, activity, expensesList, expensesByCategory
+  });
+});
+
+app.get('/api/reports/export-csv', requireAuth, requirePermission('reports'), (req, res) => {
+  const db = getDb();
+  const { where, params } = buildSalesWhere(req.query);
+  const rows = db.prepare(`SELECT * FROM sales s WHERE ${where} ORDER BY s.id DESC`).all(...params);
+
+  const header = ['رقم الفاتورة', 'التاريخ', 'العميل', 'الكاشير', 'طريقة الدفع', 'الحالة', 'المجموع الفرعي', 'الخصم', 'الصافي', 'الربح'];
+  const csvLines = [header.join(',')];
+  for (const r of rows) {
+    csvLines.push([
+      `#${r.invoice_number}`, `"${r.created_at}"`, `"${r.customer_name}"`,
+      `"${r.user_name}"`, `"${r.payment_method}"`, `"${r.status || 'مكتمل'}"`,
+      r.subtotal.toFixed(2), r.discount.toFixed(2), r.net_total.toFixed(2), r.profit.toFixed(2)
+    ].join(','));
+  }
+
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="super_pos_report.csv"');
+  res.send('\uFEFF' + csvLines.join('\n'));
+});
+
+// ==================== USERS ====================
+app.get('/api/users', requireAuth, (_req, res) => {
+  const db = getDb();
+  const rows = db.prepare('SELECT id, full_name, username, role, permissions, last_login, created_at FROM users ORDER BY id ASC').all();
+  res.json(rows.map((u) => ({ ...u, permissions: safeJsonParse(u.permissions, {}) })));
+});
+
+app.post('/api/users', requireAuth, requirePermission('users'), (req, res) => {
+  const { full_name, username, password, role, permissions } = req.body || {};
+  if (!full_name || !username || !password) {
+    return res.status(400).json({ error: 'الاسم الكامل واسم الدخول وكلمة المرور مطلوبة' });
+  }
+  const db = getDb();
+  const hash = bcrypt.hashSync(String(password), 10);
+  const permsJson = JSON.stringify(permissions || { pos: true });
+  try {
+    const info = db.prepare(`
+      INSERT INTO users (full_name, username, password_hash, role, permissions)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(String(full_name).trim(), String(username).trim(), hash, role || 'كاشير', permsJson);
+    logActivity(req.user.id, req.user.full_name, 'ADD_USER', `Added user: ${full_name} (${username})`);
+    res.status(201).json({ id: info.lastInsertRowid });
+  } catch {
+    res.status(400).json({ error: 'اسم الدخول مستخدم بالفعل' });
+  }
+});
+
+app.put('/api/users/:id', requireAuth, requirePermission('users'), (req, res) => {
+  const db = getDb();
+  const existing = db.prepare('SELECT * FROM users WHERE id = ?').get(req.params.id);
+  if (!existing) return res.status(404).json({ error: 'المستخدم غير موجود' });
+
+  const { full_name, username, password, role, permissions } = req.body || {};
+  const newHash = password && String(password).trim() ? bcrypt.hashSync(String(password), 10) : existing.password_hash;
+  const newPerms = permissions ? JSON.stringify(permissions) : existing.permissions;
+
+  try {
+    db.prepare(`
+      UPDATE users SET full_name = ?, username = ?, password_hash = ?, role = ?, permissions = ?
+      WHERE id = ?
+    `).run(String(full_name || existing.full_name).trim(), String(username || existing.username).trim(), newHash, role || existing.role, newPerms, existing.id);
+    logActivity(req.user.id, req.user.full_name, 'EDIT_USER', `Updated user: ${full_name || existing.full_name}`);
+    res.json({ ok: true });
+  } catch {
+    res.status(400).json({ error: 'اسم الدخول مستخدم بالفعل' });
+  }
+});
+
+app.delete('/api/users/:id', requireAuth, requirePermission('users'), (req, res) => {
+  const db = getDb();
+  const target = db.prepare('SELECT * FROM users WHERE id = ?').get(req.params.id);
+  if (!target) return res.status(404).json({ error: 'المستخدم غير موجود' });
+  if (target.username === 'admin') return res.status(400).json({ error: 'لا يمكن حذف المدير الرئيسي للنظام' });
+  db.prepare('DELETE FROM users WHERE id = ?').run(target.id);
+  logActivity(req.user.id, req.user.full_name, 'DELETE_USER', `Deleted user: ${target.full_name}`);
+  res.json({ ok: true });
+});
+
+app.get('/api/users/:id/stats', requireAuth, requirePermission('users'), (req, res) => {
+  const db = getDb();
+  const user = db.prepare('SELECT id, full_name, last_login FROM users WHERE id = ?').get(req.params.id);
+  if (!user) return res.status(404).json({ error: 'المستخدم غير موجود' });
+
+  const stats = db.prepare(`
+    SELECT COALESCE(SUM(net_total), 0) AS total_sales, COUNT(id) AS invoice_count, COALESCE(AVG(net_total), 0) AS avg_invoice
+    FROM sales WHERE user_id = ?
+  `).get(user.id);
+
+  res.json({
+    full_name: user.full_name,
+    last_login: user.last_login || 'لم يسجل دخول بعد',
+    total_sales: stats.total_sales,
+    invoice_count: stats.invoice_count,
+    avg_invoice: stats.avg_invoice
+  });
+});
+
+// ==================== SETTINGS & BACKUPS ====================
+app.get('/api/settings', requireAuth, (_req, res) => {
+  res.json(getAllSettings());
+});
+
+app.post('/api/settings/general', requireAuth, requirePermission('settings'), upload.single('store_logo'), (req, res) => {
+  const db = getDb();
+  const {
+    store_name, store_phone, store_address, receipt_footer,
+    currency_symbol, hide_decimals, enable_sound, expiry_alert_days
+  } = req.body || {};
+  const upsert = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
+
+  if (store_name !== undefined) upsert.run('store_name', String(store_name).trim());
+  if (store_phone !== undefined) upsert.run('store_phone', String(store_phone).trim());
+  if (store_address !== undefined) upsert.run('store_address', String(store_address).trim());
+  if (receipt_footer !== undefined) upsert.run('receipt_footer', String(receipt_footer).trim());
+  if (currency_symbol !== undefined) upsert.run('currency_symbol', String(currency_symbol).trim());
+  if (hide_decimals !== undefined) upsert.run('hide_decimals', String(hide_decimals) === 'true' ? 'true' : 'false');
+  if (enable_sound !== undefined) upsert.run('enable_sound', String(enable_sound) === 'true' ? 'true' : 'false');
+  if (expiry_alert_days !== undefined) upsert.run('expiry_alert_days', String(Number(expiry_alert_days) || 30));
+  if (req.file) upsert.run('store_logo', `/uploads/${req.file.filename}`);
+
+  logActivity(req.user.id, req.user.full_name, 'UPDATE_SETTINGS', 'Updated general store settings');
+  res.json(getAllSettings());
+});
+
+app.post('/api/settings/backup-config', requireAuth, requirePermission('settings'), (req, res) => {
+  const db = getDb();
+  const { auto_backup_enabled, backup_path } = req.body || {};
+  const upsert = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
+  upsert.run('auto_backup_enabled', auto_backup_enabled ? 'true' : 'false');
+  upsert.run('backup_path', String(backup_path || BACKUPS_DIR).trim() || BACKUPS_DIR);
+  logActivity(req.user.id, req.user.full_name, 'BACKUP_CONFIG', 'Updated auto-backup settings');
+  res.json(getAllSettings());
+});
+
+function performBackup(backupType, userId, userName) {
+  const settings = getAllSettings();
+  const targetDir = settings.backup_path || BACKUPS_DIR;
+  fs.mkdirSync(targetDir, { recursive: true });
+
+  const stamp = nowLocalString().replace(/[: ]/g, '-');
+  const fileName = `spardex_backup_${stamp}.db`;
+  const destPath = path.join(targetDir, fileName);
+
+  const db = getDb();
+  try { db.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch { /* ignore */ }
+
+  fs.copyFileSync(DB_PATH, destPath);
+  const stat = fs.statSync(destPath);
+
+  const info = db.prepare(`
+    INSERT INTO backups (file_name, file_path, backup_type, file_size, status)
+    VALUES (?, ?, ?, ?, 'مكتمل')
+  `).run(fileName, destPath, backupType, stat.size);
+
+  if (backupType.startsWith('تلقائي')) {
+    db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      .run('last_auto_backup', todayLocalDate());
+
+    // Keep only last 30 automatic backups so disk space stays clean
+    const oldAuto = db.prepare(`
+      SELECT id, file_path FROM backups
+      WHERE backup_type LIKE 'تلقائي%'
+      ORDER BY id DESC
+      LIMIT -1 OFFSET 30
+    `).all();
+    for (const old of oldAuto) {
+      if (old.file_path && fs.existsSync(old.file_path)) {
+        try { fs.unlinkSync(old.file_path); } catch { /* ignore */ }
+      }
+      db.prepare('DELETE FROM backups WHERE id = ?').run(old.id);
+    }
+  }
+
+  logActivity(userId, userName, 'BACKUP', `Created ${backupType} backup: ${fileName}`);
+  return db.prepare('SELECT * FROM backups WHERE id = ?').get(info.lastInsertRowid);
+}
+
+function runExitBackupIfEnabled() {
+  try {
+    const s = getAllSettings();
+    if (s.auto_backup_enabled === 'true') {
+      performBackup('تلقائي (إغلاق)', null, 'النسخ التلقائي');
+    }
+  } catch (err) {
+    console.error('Exit backup failed:', err.message);
+  }
+}
+
+app.get('/api/backups', requireAuth, requirePermission('settings'), (_req, res) => {
+  const db = getDb();
+  res.json(db.prepare('SELECT * FROM backups ORDER BY id DESC LIMIT 50').all());
+});
+
+app.post('/api/backups/now', requireAuth, requirePermission('settings'), (req, res) => {
+  try {
+    res.status(201).json(performBackup('يدوي', req.user.id, req.user.full_name));
+  } catch (err) {
+    res.status(500).json({ error: `فشل إنشاء النسخة الاحتياطية: ${err.message}` });
+  }
+});
+
+app.post('/api/backups/restore-upload', requireAuth, requirePermission('settings'), uploadMemory.single('file'), (req, res) => {
+  if (!req.file || !req.file.buffer || req.file.buffer.length < 100) {
+    return res.status(400).json({ error: 'يرجى اختيار ملف قاعدة بيانات (.db) صالح' });
+  }
+  const magic = req.file.buffer.subarray(0, 16).toString('utf8');
+  if (!magic.startsWith('SQLite format 3')) {
+    return res.status(400).json({ error: 'الملف المختار ليس قاعدة بيانات SQLite صالحة' });
+  }
+  try {
+    // Take a safety snapshot before overwriting current DB
+    try { performBackup('أمان قبل الاستعادة', req.user.id, req.user.full_name); } catch { /* ignore */ }
+
+    closeDb();
+    fs.writeFileSync(DB_PATH, req.file.buffer);
+    for (const suffix of ['-wal', '-shm']) {
+      if (fs.existsSync(DB_PATH + suffix)) fs.unlinkSync(DB_PATH + suffix);
+    }
+    initDatabase();
+    logActivity(req.user.id, req.user.full_name, 'RESTORE_FILE', `Restored external DB file: ${req.file.originalname || 'backup.db'}`);
+    res.json({ ok: true });
+  } catch (err) {
+    initDatabase();
+    res.status(500).json({ error: `فشل استعادة الملف: ${err.message}` });
+  }
+});
+
+app.get('/api/backups/:id/download', requireAuth, requirePermission('settings'), (req, res) => {
+  const db = getDb();
+  const rec = db.prepare('SELECT * FROM backups WHERE id = ?').get(req.params.id);
+  if (!rec || !fs.existsSync(rec.file_path)) return res.status(404).json({ error: 'ملف النسخة الاحتياطية غير موجود' });
+  res.download(rec.file_path, rec.file_name);
+});
+
+app.post('/api/backups/:id/restore', requireAuth, requirePermission('settings'), (req, res) => {
+  const db = getDb();
+  const rec = db.prepare('SELECT * FROM backups WHERE id = ?').get(req.params.id);
+  if (!rec || !fs.existsSync(rec.file_path)) return res.status(404).json({ error: 'ملف النسخة الاحتياطية غير موجود' });
+  try {
+    try { performBackup('أمان قبل الاستعادة', req.user.id, req.user.full_name); } catch { /* ignore */ }
+    closeDb();
+    fs.copyFileSync(rec.file_path, DB_PATH);
+    for (const suffix of ['-wal', '-shm']) {
+      if (fs.existsSync(DB_PATH + suffix)) fs.unlinkSync(DB_PATH + suffix);
+    }
+    initDatabase();
+    logActivity(req.user.id, req.user.full_name, 'RESTORE_BACKUP', `Restored backup: ${rec.file_name}`);
+    res.json({ ok: true });
+  } catch (err) {
+    initDatabase();
+    res.status(500).json({ error: `فشل استعادة النسخة الاحتياطية: ${err.message}` });
+  }
+});
+
+app.delete('/api/backups/:id', requireAuth, requirePermission('settings'), (req, res) => {
+  const db = getDb();
+  const rec = db.prepare('SELECT * FROM backups WHERE id = ?').get(req.params.id);
+  if (rec && fs.existsSync(rec.file_path)) {
+    try { fs.unlinkSync(rec.file_path); } catch { /* ignore */ }
+  }
+  db.prepare('DELETE FROM backups WHERE id = ?').run(req.params.id);
+  res.json({ ok: true });
+});
+
+setInterval(() => {
+  try {
+    const s = getAllSettings();
+    if (s.auto_backup_enabled === 'true' && s.last_auto_backup !== todayLocalDate()) {
+      performBackup('تلقائي يومي', null, 'النسخ التلقائي');
+    }
+  } catch (err) {
+    console.error('Auto backup check failed:', err.message);
+  }
+}, 30 * 60 * 1000);
+
+function startServer(port = DEFAULT_PORT) {
+  return new Promise((resolve, reject) => {
+    const server = app.listen(port, '127.0.0.1', () => {
+      const addr = server.address();
+      console.log(`Spardex Cashier Pro server running at http://127.0.0.1:${addr.port}`);
+      resolve({ server, port: addr.port });
+    });
+    server.on('error', reject);
+  });
+}
+
+if (require.main === module) {
+  startServer(DEFAULT_PORT);
+}
+
+module.exports = { app, startServer, runExitBackupIfEnabled };
+

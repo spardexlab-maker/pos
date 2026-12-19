@@ -1,0 +1,279 @@
+const path = require('path');
+const fs = require('fs');
+const { DatabaseSync } = require('node:sqlite');
+const bcrypt = require('bcryptjs');
+
+const BASE_DATA_ROOT = process.env.SUPER_POS_DATA_DIR || path.join(__dirname, '..');
+const DATA_DIR = path.join(BASE_DATA_ROOT, 'data');
+const BACKUPS_DIR = path.join(BASE_DATA_ROOT, 'backups');
+const UPLOADS_DIR = path.join(BASE_DATA_ROOT, 'uploads');
+const DB_PATH = path.join(DATA_DIR, 'super_pos.db');
+
+fs.mkdirSync(DATA_DIR, { recursive: true });
+fs.mkdirSync(BACKUPS_DIR, { recursive: true });
+fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+
+let db = null;
+
+function getDb() {
+  if (!db) {
+    db = new DatabaseSync(DB_PATH);
+    db.exec('PRAGMA journal_mode = WAL;');
+    db.exec('PRAGMA foreign_keys = ON;');
+  }
+  return db;
+}
+
+function closeDb() {
+  if (db) {
+    db.close();
+    db = null;
+  }
+}
+
+function ensureColumn(conn, table, column, definition) {
+  const cols = conn.prepare(`PRAGMA table_info(${table})`).all();
+  if (!cols.some((c) => c.name === column)) {
+    conn.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition};`);
+  }
+}
+
+function initDatabase() {
+  const conn = getDb();
+
+  conn.exec(`
+    CREATE TABLE IF NOT EXISTS settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      full_name TEXT NOT NULL,
+      username TEXT NOT NULL UNIQUE,
+      password_hash TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'كاشير',
+      permissions TEXT NOT NULL DEFAULT '{}',
+      last_login TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS categories (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL UNIQUE,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS suppliers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      phone TEXT DEFAULT '',
+      address TEXT DEFAULT '',
+      notes TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS products (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      barcode TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      category_id INTEGER REFERENCES categories(id) ON DELETE SET NULL,
+      supplier_id INTEGER REFERENCES suppliers(id) ON DELETE SET NULL,
+      price REAL NOT NULL DEFAULT 0,
+      cost REAL NOT NULL DEFAULT 0,
+      stock REAL NOT NULL DEFAULT 0,
+      min_stock REAL NOT NULL DEFAULT 5,
+      expiry_date TEXT DEFAULT '',
+      image TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS product_variants (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      barcode TEXT DEFAULT '',
+      price REAL NOT NULL DEFAULT 0,
+      stock REAL NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS stock_movements (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+      type TEXT NOT NULL,
+      quantity REAL NOT NULL,
+      balance_after REAL NOT NULL,
+      reason TEXT DEFAULT '',
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      user_name TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS sales (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      invoice_number INTEGER NOT NULL UNIQUE,
+      subtotal REAL NOT NULL DEFAULT 0,
+      discount REAL NOT NULL DEFAULT 0,
+      net_total REAL NOT NULL DEFAULT 0,
+      total_cost REAL NOT NULL DEFAULT 0,
+      profit REAL NOT NULL DEFAULT 0,
+      paid_amount REAL NOT NULL DEFAULT 0,
+      change_amount REAL NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'مكتمل',
+      payment_method TEXT NOT NULL DEFAULT 'نقد',
+      customer_name TEXT NOT NULL DEFAULT 'عميل نقدي',
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      user_name TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS sale_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      sale_id INTEGER NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
+      product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,
+      variant_id INTEGER REFERENCES product_variants(id) ON DELETE SET NULL,
+      product_name TEXT NOT NULL,
+      barcode TEXT DEFAULT '',
+      category_id INTEGER,
+      category_name TEXT DEFAULT 'غير مصنف',
+      quantity REAL NOT NULL,
+      returned_qty REAL NOT NULL DEFAULT 0,
+      unit_price REAL NOT NULL,
+      unit_cost REAL NOT NULL DEFAULT 0,
+      line_total REAL NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS sales_returns (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      sale_id INTEGER NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
+      invoice_number INTEGER NOT NULL,
+      total_refund REAL NOT NULL DEFAULT 0,
+      reason TEXT DEFAULT '',
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      user_name TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS held_carts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      note TEXT DEFAULT '',
+      items_json TEXT NOT NULL,
+      discount REAL NOT NULL DEFAULT 0,
+      payment_method TEXT NOT NULL DEFAULT 'نقد',
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      user_name TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS activity_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      user_name TEXT NOT NULL DEFAULT '',
+      action TEXT NOT NULL,
+      details TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS backups (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      file_name TEXT NOT NULL,
+      file_path TEXT NOT NULL,
+      backup_type TEXT NOT NULL DEFAULT 'يدوي',
+      file_size INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'مكتمل',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS expenses (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'أخرى',
+      amount REAL NOT NULL DEFAULT 0,
+      expense_date TEXT NOT NULL DEFAULT (date('now', 'localtime')),
+      notes TEXT DEFAULT '',
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      user_name TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+  `);
+
+  // Safe migrations for existing databases
+  ensureColumn(conn, 'products', 'expiry_date', "TEXT DEFAULT ''");
+  ensureColumn(conn, 'sales', 'paid_amount', 'REAL NOT NULL DEFAULT 0');
+  ensureColumn(conn, 'sales', 'change_amount', 'REAL NOT NULL DEFAULT 0');
+  ensureColumn(conn, 'sales', 'status', "TEXT NOT NULL DEFAULT 'مكتمل'");
+  ensureColumn(conn, 'sale_items', 'returned_qty', 'REAL NOT NULL DEFAULT 0');
+
+  // Default settings
+  const defaultSettings = {
+    store_name: 'Spardex Cashier Pro',
+    store_phone: '+964 788 317 3489',
+    store_address: 'العراق',
+    receipt_footer: 'شكراً لزيارتكم',
+    store_logo: '',
+    currency_symbol: 'د.ع',
+    hide_decimals: 'true',
+    enable_sound: 'true',
+    expiry_alert_days: '30',
+    auto_backup_enabled: 'true',
+    backup_path: BACKUPS_DIR,
+    last_auto_backup: ''
+  };
+
+  const insertSetting = conn.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
+  for (const [k, v] of Object.entries(defaultSettings)) {
+    insertSetting.run(k, v);
+  }
+
+  // Default admin user (admin / 123456)
+  const adminExists = conn.prepare('SELECT id FROM users WHERE username = ?').get('admin');
+  if (!adminExists) {
+    const hash = bcrypt.hashSync('123456', 10);
+    const allPerms = JSON.stringify({
+      pos: true,
+      products: true,
+      expenses: true,
+      reports: true,
+      users: true,
+      settings: true
+    });
+    conn.prepare(
+      'INSERT INTO users (full_name, username, password_hash, role, permissions) VALUES (?, ?, ?, ?, ?)'
+    ).run('مدير النظام', 'admin', hash, 'مدير', allPerms);
+  }
+
+  return conn;
+}
+
+function logActivity(userId, userName, action, details) {
+  try {
+    const conn = getDb();
+    conn.prepare(
+      'INSERT INTO activity_logs (user_id, user_name, action, details) VALUES (?, ?, ?, ?)'
+    ).run(userId || null, userName || 'النظام', action, details || '');
+  } catch (err) {
+    console.error('Failed to log activity:', err.message);
+  }
+}
+
+function getAllSettings() {
+  const conn = getDb();
+  const rows = conn.prepare('SELECT key, value FROM settings').all();
+  const obj = {};
+  for (const r of rows) {
+    obj[r.key] = r.value;
+  }
+  return obj;
+}
+
+module.exports = {
+  DB_PATH,
+  BACKUPS_DIR,
+  UPLOADS_DIR,
+  getDb,
+  closeDb,
+  initDatabase,
+  logActivity,
+  getAllSettings
+};

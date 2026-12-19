@@ -1,0 +1,184 @@
+window.AppState = {
+  token: localStorage.getItem('super_pos_token') || '',
+  user: null,
+  settings: {
+    currency_symbol: 'د.ع',
+    hide_decimals: 'true',
+    enable_sound: 'true',
+    expiry_alert_days: '30'
+  },
+  currentView: 'pos'
+};
+
+async function apiRequest(url, options = {}) {
+  const headers = options.headers ? { ...options.headers } : {};
+  if (window.AppState.token) {
+    headers['Authorization'] = `Bearer ${window.AppState.token}`;
+  }
+  if (!(options.body instanceof FormData) && options.body && !headers['Content-Type']) {
+    headers['Content-Type'] = 'application/json';
+  }
+  const res = await fetch(url, { ...options, headers });
+  const contentType = res.headers.get('content-type') || '';
+  const data = contentType.includes('application/json') ? await res.json() : await res.text();
+  if (!res.ok) {
+    if (res.status === 401 && url !== '/api/auth/login') {
+      window.AppState.token = '';
+      localStorage.removeItem('super_pos_token');
+      if (typeof showLoginScreen === 'function') showLoginScreen();
+    }
+    throw new Error((data && data.error) || 'حدث خطأ غير متوقع');
+  }
+  return data;
+}
+
+function fmt(num, includeSymbol = true) {
+  const val = Number(num || 0);
+  const s = window.AppState.settings || {};
+  const hideDec = s.hide_decimals === 'true' || s.hide_decimals === true;
+  const formatted = val.toLocaleString('en-US', {
+    minimumFractionDigits: hideDec ? 0 : 2,
+    maximumFractionDigits: hideDec ? 0 : 2
+  });
+  const sym = (s.currency_symbol ?? 'د.ع').trim();
+  return includeSymbol && sym ? `${formatted} ${sym}` : formatted;
+}
+
+let audioCtx = null;
+function playBeep(mode = 'scan') {
+  const s = window.AppState.settings || {};
+  if (s.enable_sound === 'false' || s.enable_sound === false) return;
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    if (mode === 'checkout') {
+      osc.frequency.setValueAtTime(880, audioCtx.currentTime);
+      osc.frequency.setValueAtTime(1180, audioCtx.currentTime + 0.08);
+      gain.gain.setValueAtTime(0.12, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.22);
+      osc.start();
+      osc.stop(audioCtx.currentTime + 0.22);
+    } else {
+      osc.frequency.setValueAtTime(1040, audioCtx.currentTime);
+      gain.gain.setValueAtTime(0.1, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.09);
+      osc.start();
+      osc.stop(audioCtx.currentTime + 0.09);
+    }
+  } catch { /* ignore */ }
+}
+
+function expiryBadgeHtml(expiryDate) {
+  if (!expiryDate) return '<span style="color:var(--muted);">-</span>';
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const exp = new Date(expiryDate + 'T00:00:00');
+  const diffDays = Math.ceil((exp - today) / (1000 * 60 * 60 * 24));
+  const alertDays = Number(window.AppState.settings?.expiry_alert_days) || 30;
+  if (diffDays < 0) {
+    return `<span class="badge badge-danger" title="${escapeHtml(expiryDate)}">منتهي (${escapeHtml(expiryDate)})</span>`;
+  }
+  if (diffDays <= alertDays) {
+    return `<span class="badge badge-warning" title="${escapeHtml(expiryDate)}">ينتهي خلال ${diffDays} يوم</span>`;
+  }
+  return `<span style="font-size:12px;">${escapeHtml(expiryDate)}</span>`;
+}
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function showToast(msg, type = 'info') {
+  const container = document.getElementById('toastContainer');
+  const el = document.createElement('div');
+  el.className = `toast ${type}`;
+  el.textContent = msg;
+  container.appendChild(el);
+  setTimeout(() => el.remove(), 3200);
+}
+
+function showAlert(msg) {
+  document.getElementById('alertMessage').textContent = msg;
+  openModal('alertModal');
+}
+
+function openModal(id) {
+  document.getElementById(id)?.classList.remove('hidden');
+}
+
+function closeModal(id) {
+  document.getElementById(id)?.classList.add('hidden');
+}
+
+function renderReceiptHtml(sale, items, settings) {
+  const logoHtml = settings.store_logo
+    ? `<img src="${escapeHtml(settings.store_logo)}" class="receipt-logo" alt="logo" />`
+    : `<img src="/assets/logo.svg" class="receipt-logo" alt="Spardex Lab" />`;
+
+  const rowsHtml = items.map((it) => `
+    <tr>
+      <td>
+        <div style="font-weight:700;">${escapeHtml(it.product_name)}</div>
+        <div style="font-size:10px; color:#555;">${fmt(it.unit_price)}</div>
+      </td>
+      <td>${it.quantity}</td>
+      <td>${fmt(it.line_total)}</td>
+    </tr>
+  `).join('');
+
+  const cashDetails = sale.payment_method === 'نقد' && Number(sale.paid_amount) > 0
+    ? `
+      <div class="receipt-total-row"><span>المدفوع:</span><span>${fmt(sale.paid_amount)}</span></div>
+      <div class="receipt-total-row"><span>الباقي:</span><span>${fmt(sale.change_amount || 0)}</span></div>
+    ` : '';
+
+  return `
+    <div class="receipt-center">
+      ${logoHtml}
+      <div class="receipt-store">${escapeHtml(settings.store_name || 'Spardex Cashier Pro')}</div>
+      ${settings.store_address ? `<div>${escapeHtml(settings.store_address)}</div>` : ''}
+      ${settings.store_phone ? `<div>${escapeHtml(settings.store_phone)}</div>` : ''}
+    </div>
+    <div class="receipt-meta">
+      <div>رقم الفاتورة: #${sale.invoice_number}</div>
+      <div>${escapeHtml(sale.created_at)}</div>
+    </div>
+    <div style="text-align:center; font-size:11px; margin-bottom:6px;">
+      موظف الكاشير: <strong>${escapeHtml(sale.user_name)}</strong> | الدفع: <strong>${escapeHtml(sale.payment_method)}</strong>
+    </div>
+    <table class="receipt-table">
+      <thead><tr><th>الصنف</th><th>الكمية</th><th>الإجمالي</th></tr></thead>
+      <tbody>${rowsHtml}</tbody>
+    </table>
+    <div class="receipt-totals">
+      <div class="receipt-total-row"><span>المجموع:</span><span>${fmt(sale.subtotal)}</span></div>
+      ${Number(sale.discount) > 0 ? `<div class="receipt-total-row"><span>الخصم:</span><span>-${fmt(sale.discount)}</span></div>` : ''}
+      <div class="receipt-total-row receipt-grand"><span>الإجمالي:</span><span>${fmt(sale.net_total)}</span></div>
+      ${cashDetails}
+    </div>
+    <div class="receipt-footer-text">
+      <div>${escapeHtml(settings.receipt_footer || 'شكراً لزيارتكم')}</div>
+      <div style="margin-top:4px; font-size:10px;">Powered by Spardex Cashier Pro • Spardex Lab LLC</div>
+    </div>
+  `;
+}
+
+function openReceiptModal(sale, items, settings) {
+  document.getElementById('receiptPrintArea').innerHTML = renderReceiptHtml(sale, items, settings);
+  openModal('receiptModal');
+}
+
+function printCurrentReceipt() {
+  document.body.classList.add('printing-receipt');
+  window.print();
+  setTimeout(() => document.body.classList.remove('printing-receipt'), 500);
+}

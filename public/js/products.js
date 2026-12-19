@@ -1,0 +1,535 @@
+const ProdState = {
+  categories: [],
+  suppliers: [],
+  products: [],
+  selectedCategoryId: 'all',
+  activeDetailsProductId: null,
+  activeBarcodeProduct: null
+};
+
+async function loadProductsView() {
+  try {
+    const [cats, sups, prods] = await Promise.all([
+      apiRequest('/api/categories'),
+      apiRequest('/api/suppliers'),
+      apiRequest('/api/products')
+    ]);
+    ProdState.categories = cats;
+    ProdState.suppliers = sups;
+    ProdState.products = prods;
+    renderManageCategories();
+    renderManageProducts();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+function renderManageCategories() {
+  const list = document.getElementById('manageCategoriesList');
+  let html = `
+    <div class="cat-manage-item ${ProdState.selectedCategoryId === 'all' ? 'active' : ''}" data-sel-cat="all">
+      <span>كل المنتجات</span>
+    </div>
+  `;
+  for (const c of ProdState.categories) {
+    const active = String(ProdState.selectedCategoryId) === String(c.id) ? 'active' : '';
+    html += `
+      <div class="cat-manage-item ${active}" data-sel-cat="${c.id}">
+        <span>${escapeHtml(c.name)}</span>
+        <div class="cat-manage-actions">
+          <button class="btn btn-primary btn-sm" data-edit-cat="${c.id}" data-cat-name="${escapeHtml(c.name)}">تعديل</button>
+          <button class="btn btn-danger btn-sm" data-del-cat="${c.id}">حذف</button>
+        </div>
+      </div>
+    `;
+  }
+  list.innerHTML = html;
+
+  list.querySelectorAll('[data-sel-cat]').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      if (e.target.closest('button')) return;
+      ProdState.selectedCategoryId = el.dataset.selCat;
+      const heading = ProdState.selectedCategoryId === 'all'
+        ? 'كل المنتجات'
+        : (ProdState.categories.find((c) => String(c.id) === String(ProdState.selectedCategoryId))?.name || 'كل المنتجات');
+      document.getElementById('selectedCategoryHeading').textContent = heading;
+      renderManageCategories();
+      renderManageProducts();
+    });
+  });
+
+  list.querySelectorAll('[data-edit-cat]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      document.getElementById('catEditId').value = btn.dataset.editCat;
+      document.getElementById('catNameInput').value = btn.dataset.catName;
+      openModal('categoryModal');
+    });
+  });
+
+  list.querySelectorAll('[data-del-cat]').forEach((btn) => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      if (!confirm('هل أنت متأكد من حذف هذه الفئة؟')) return;
+      try {
+        await apiRequest(`/api/categories/${btn.dataset.delCat}`, { method: 'DELETE' });
+        if (String(ProdState.selectedCategoryId) === btn.dataset.delCat) {
+          ProdState.selectedCategoryId = 'all';
+          document.getElementById('selectedCategoryHeading').textContent = 'كل المنتجات';
+        }
+        await loadProductsView();
+        showToast('تم حذف الفئة', 'success');
+      } catch (err) {
+        showAlert(err.message);
+      }
+    });
+  });
+}
+
+function renderManageProducts(resetLimit = true) {
+  if (resetLimit) ProdState.renderLimit = 50;
+  const tbody = document.getElementById('productsTableBody');
+  const rows = ProdState.products.filter((p) =>
+    ProdState.selectedCategoryId === 'all' || String(p.category_id) === String(ProdState.selectedCategoryId)
+  );
+
+  const headingBase = ProdState.selectedCategoryId === 'all'
+    ? 'كل المنتجات'
+    : (ProdState.categories.find((c) => String(c.id) === String(ProdState.selectedCategoryId))?.name || 'كل المنتجات');
+  document.getElementById('selectedCategoryHeading').textContent = `${headingBase} (${rows.length.toLocaleString('en-US')})`;
+
+  if (rows.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="8" style="color:var(--muted); padding:26px;">لا توجد منتجات</td></tr>`;
+    return;
+  }
+
+  const limit = ProdState.renderLimit || 50;
+  const visible = rows.slice(0, limit);
+
+  let html = visible.map((p) => {
+    const imgHtml = p.image
+      ? `<img src="${escapeHtml(p.image)}" class="prod-thumb" alt="${escapeHtml(p.name)}" />`
+      : `<div class="prod-thumb" style="display:inline-flex;align-items:center;justify-content:center;">📦</div>`;
+    return `
+      <tr>
+        <td>${imgHtml}</td>
+        <td><code>${escapeHtml(p.barcode)}</code></td>
+        <td><strong>${escapeHtml(p.name)}</strong></td>
+        <td>${fmt(p.price)}</td>
+        <td>${fmt(p.cost)}</td>
+        <td><strong>${p.stock}</strong></td>
+        <td>${expiryBadgeHtml(p.expiry_date)}</td>
+        <td>
+          <div class="action-btns">
+            <button class="btn btn-dark btn-sm" data-barcode-prod="${p.id}">باركود</button>
+            <button class="btn btn-warning btn-sm" data-adjust-prod="${p.id}">تسوية</button>
+            <button class="btn btn-primary btn-sm" data-details-prod="${p.id}">تفاصيل</button>
+            <button class="btn btn-primary btn-sm" style="background:#2980b9;" data-edit-prod="${p.id}">تعديل</button>
+            <button class="btn btn-danger btn-sm" data-del-prod="${p.id}">حذف</button>
+          </div>
+        </td>
+      </tr>
+    `;
+  }).join('');
+
+  if (rows.length > visible.length) {
+    html += `
+      <tr>
+        <td colspan="8" style="padding:14px;">
+          <button id="prodLoadMoreBtn" class="btn btn-outline">
+            عرض المزيد (يظهر ${visible.length.toLocaleString('en-US')} من ${rows.length.toLocaleString('en-US')} منتج)
+          </button>
+        </td>
+      </tr>
+    `;
+  }
+
+  tbody.innerHTML = html;
+
+  document.getElementById('prodLoadMoreBtn')?.addEventListener('click', () => {
+    ProdState.renderLimit = (ProdState.renderLimit || 50) + 100;
+    renderManageProducts(false);
+  });
+
+  tbody.querySelectorAll('[data-barcode-prod]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const p = ProdState.products.find((x) => String(x.id) === btn.dataset.barcodeProd);
+      if (p) openBarcodeStickerModal(p);
+    });
+  });
+
+  tbody.querySelectorAll('[data-adjust-prod]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const p = ProdState.products.find((x) => String(x.id) === btn.dataset.adjustProd);
+      if (!p) return;
+      document.getElementById('adjustProdId').value = p.id;
+      document.getElementById('adjustProdName').textContent = p.name;
+      document.getElementById('adjustTypeSelect').value = 'adjustment';
+      document.getElementById('adjustQtyInput').value = '';
+      document.getElementById('adjustReasonInput').value = '';
+      openModal('stockAdjustModal');
+    });
+  });
+
+  tbody.querySelectorAll('[data-details-prod]').forEach((btn) => {
+    btn.addEventListener('click', () => openProductDetails(btn.dataset.detailsProd));
+  });
+
+  tbody.querySelectorAll('[data-edit-prod]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const p = ProdState.products.find((x) => String(x.id) === btn.dataset.editProd);
+      if (p) openProductFormModal(p);
+    });
+  });
+
+  tbody.querySelectorAll('[data-del-prod]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (!confirm('هل أنت متأكد من حذف هذا المنتج؟')) return;
+      try {
+        await apiRequest(`/api/products/${btn.dataset.delProd}`, { method: 'DELETE' });
+        await loadProductsView();
+        if (typeof refreshAlerts === 'function') refreshAlerts();
+        showToast('تم حذف المنتج', 'success');
+      } catch (err) {
+        showAlert(err.message);
+      }
+    });
+  });
+}
+
+function renderBarcodeSheet() {
+  const p = ProdState.activeBarcodeProduct;
+  if (!p) return;
+  const count = Math.max(1, Math.min(40, Number(document.getElementById('barcodeCountInput').value) || 4));
+  const sheet = document.getElementById('barcodePrintSheet');
+  const storeName = window.AppState.settings?.store_name || 'SUPER_POS';
+
+  let html = '';
+  for (let i = 0; i < count; i++) {
+    html += `
+      <div class="barcode-label-card">
+        <div style="font-size:11px; font-weight:700; color:#475569;">${escapeHtml(storeName)}</div>
+        <div style="font-size:13px; font-weight:800; margin:2px 0;">${escapeHtml(p.name)}</div>
+        <svg class="barcode-svg" id="bc-svg-${i}"></svg>
+        <div style="font-size:14px; font-weight:800; margin-top:2px;">${fmt(p.price)}</div>
+      </div>
+    `;
+  }
+  sheet.innerHTML = html;
+
+  if (typeof JsBarcode !== 'undefined') {
+    for (let i = 0; i < count; i++) {
+      try {
+        JsBarcode(`#bc-svg-${i}`, p.barcode, {
+          format: 'CODE128',
+          width: 1.5,
+          height: 40,
+          displayValue: true,
+          fontSize: 12,
+          margin: 4
+        });
+      } catch { /* ignore */ }
+    }
+  }
+}
+
+function openBarcodeStickerModal(product) {
+  ProdState.activeBarcodeProduct = product;
+  document.getElementById('barcodeCountInput').value = 4;
+  renderBarcodeSheet();
+  openModal('barcodeModal');
+}
+
+function populateProductDropdowns(selectedCatId = '', selectedSupId = '') {
+  const catSel = document.getElementById('prodCategorySelect');
+  catSel.innerHTML = `<option value="">بدون فئة</option>` +
+    ProdState.categories.map((c) => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join('');
+  catSel.value = selectedCatId || (ProdState.selectedCategoryId !== 'all' ? ProdState.selectedCategoryId : '');
+
+  const supSel = document.getElementById('prodSupplierSelect');
+  supSel.innerHTML = `<option value="">اختر المورد</option>` +
+    ProdState.suppliers.map((s) => `<option value="${s.id}">${escapeHtml(s.name)}</option>`).join('');
+  supSel.value = selectedSupId || '';
+}
+
+function openProductFormModal(product = null) {
+  document.getElementById('productForm').reset();
+  document.getElementById('prodEditId').value = product ? product.id : '';
+  document.getElementById('prodBarcodeInput').value = product ? product.barcode : '';
+  document.getElementById('prodNameInput').value = product ? product.name : '';
+  document.getElementById('prodPriceInput').value = product ? product.price : '';
+  document.getElementById('prodCostInput').value = product ? product.cost : '';
+  document.getElementById('prodStockInput').value = product ? product.stock : '';
+  document.getElementById('prodMinStockInput').value = product ? product.min_stock : 5;
+  document.getElementById('prodExpiryInput').value = product?.expiry_date || '';
+  populateProductDropdowns(product?.category_id || '', product?.supplier_id || '');
+
+  const preview = document.getElementById('prodImgPreview');
+  if (product && product.image) {
+    preview.src = product.image;
+    preview.classList.remove('hidden');
+  } else {
+    preview.classList.add('hidden');
+  }
+  openModal('productModal');
+}
+
+async function openProductDetails(productId) {
+  ProdState.activeDetailsProductId = productId;
+  try {
+    const data = await apiRequest(`/api/products/${productId}/details`);
+    document.getElementById('detailsModalTitle').textContent = `تفاصيل: ${data.product.name}`;
+
+    const varBody = document.getElementById('variantsTableBody');
+    if (data.variants.length === 0) {
+      varBody.innerHTML = `<tr><td colspan="5" style="color:var(--muted);">لا توجد متغيرات</td></tr>`;
+    } else {
+      varBody.innerHTML = data.variants.map((v) => `
+        <tr>
+          <td>${escapeHtml(v.name)}</td>
+          <td>${escapeHtml(v.barcode || '-')}</td>
+          <td>${fmt(v.price)}</td>
+          <td>${v.stock}</td>
+          <td><button class="btn btn-danger btn-sm" data-del-var="${v.id}">حذف</button></td>
+        </tr>
+      `).join('');
+      varBody.querySelectorAll('[data-del-var]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          await apiRequest(`/api/products/${productId}/variants/${btn.dataset.delVar}`, { method: 'DELETE' });
+          openProductDetails(productId);
+        });
+      });
+    }
+
+    const movBody = document.getElementById('movementsTableBody');
+    if (data.movements.length === 0) {
+      movBody.innerHTML = `<tr><td colspan="6" style="color:var(--muted);">لا توجد حركات مسجلة</td></tr>`;
+    } else {
+      movBody.innerHTML = data.movements.map((m) => {
+        const qtyStr = Number(m.quantity) > 0 ? `+${m.quantity}` : `${m.quantity}`;
+        const color = Number(m.quantity) >= 0 ? 'var(--success)' : 'var(--danger)';
+        return `
+          <tr>
+            <td>${escapeHtml(m.created_at)}</td>
+            <td>${escapeHtml(m.type)}</td>
+            <td style="color:${color}; font-weight:700;">${qtyStr}</td>
+            <td>${m.balance_after}</td>
+            <td>${escapeHtml(m.reason || '-')}</td>
+            <td>${escapeHtml(m.user_name || '-')}</td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    document.getElementById('detPaneVariants').classList.remove('hidden');
+    document.getElementById('detPaneMovements').classList.add('hidden');
+    openModal('productDetailsModal');
+  } catch (err) {
+    showAlert(err.message);
+  }
+}
+
+async function renderSuppliersModal() {
+  ProdState.suppliers = await apiRequest('/api/suppliers');
+  const tbody = document.getElementById('suppliersTableBody');
+  if (ProdState.suppliers.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="4" style="color:var(--muted);">لا يوجد موردون</td></tr>`;
+  } else {
+    tbody.innerHTML = ProdState.suppliers.map((s) => `
+      <tr>
+        <td><strong>${escapeHtml(s.name)}</strong></td>
+        <td>${escapeHtml(s.phone || '-')}</td>
+        <td>${escapeHtml(s.address || '-')}</td>
+        <td><button class="btn btn-danger btn-sm" data-del-sup="${s.id}">حذف</button></td>
+      </tr>
+    `).join('');
+    tbody.querySelectorAll('[data-del-sup]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        await apiRequest(`/api/suppliers/${btn.dataset.delSup}`, { method: 'DELETE' });
+        renderSuppliersModal();
+      });
+    });
+  }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  // Auto-generate barcode
+  document.getElementById('genBarcodeBtn').addEventListener('click', () => {
+    const code = '629' + String(Math.floor(100000000 + Math.random() * 900000000));
+    document.getElementById('prodBarcodeInput').value = code;
+  });
+
+  // Barcode count & print
+  document.getElementById('barcodeCountInput').addEventListener('input', renderBarcodeSheet);
+  document.getElementById('printBarcodeNowBtn').addEventListener('click', () => {
+    document.body.classList.add('printing-barcode');
+    window.print();
+    setTimeout(() => document.body.classList.remove('printing-barcode'), 500);
+  });
+
+  // CSV Import modal
+  document.getElementById('openCsvImportBtn').addEventListener('click', () => {
+    document.getElementById('csvImportForm').reset();
+    openModal('csvImportModal');
+  });
+
+  document.getElementById('downloadCsvTemplateBtn').addEventListener('click', () => {
+    window.location.href = `/api/products/template-csv?token=${encodeURIComponent(window.AppState.token)}`;
+  });
+
+  document.getElementById('csvImportForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const file = document.getElementById('csvFileInput').files[0];
+    if (!file) return;
+    const fd = new FormData();
+    fd.append('file', file);
+    try {
+      const res = await apiRequest('/api/products/import-csv', { method: 'POST', body: fd });
+      closeModal('csvImportModal');
+      await loadProductsView();
+      if (typeof refreshAlerts === 'function') refreshAlerts();
+      showAlert(`تم الاستيراد بنجاح! مضاف جديد: ${res.imported} | محدث: ${res.updated}`);
+    } catch (err) {
+      showAlert(err.message);
+    }
+  });
+
+  // Add Category
+  document.getElementById('addCategoryBtn').addEventListener('click', () => {
+    document.getElementById('catEditId').value = '';
+    document.getElementById('catNameInput').value = '';
+    openModal('categoryModal');
+  });
+
+  document.getElementById('categoryForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const id = document.getElementById('catEditId').value;
+    const name = document.getElementById('catNameInput').value.trim();
+    try {
+      if (id) await apiRequest(`/api/categories/${id}`, { method: 'PUT', body: JSON.stringify({ name }) });
+      else await apiRequest('/api/categories', { method: 'POST', body: JSON.stringify({ name }) });
+      closeModal('categoryModal');
+      await loadProductsView();
+      showToast('تم حفظ الفئة بنجاح', 'success');
+    } catch (err) {
+      showAlert(err.message);
+    }
+  });
+
+  // Add Product
+  document.getElementById('addProductBtn').addEventListener('click', () => openProductFormModal(null));
+
+  document.getElementById('prodImageInput').addEventListener('change', (e) => {
+    const file = e.target.files[0];
+    if (file) {
+      const preview = document.getElementById('prodImgPreview');
+      preview.src = URL.createObjectURL(file);
+      preview.classList.remove('hidden');
+    }
+  });
+
+  document.getElementById('productForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const id = document.getElementById('prodEditId').value;
+    const fd = new FormData();
+    fd.append('barcode', document.getElementById('prodBarcodeInput').value.trim());
+    fd.append('name', document.getElementById('prodNameInput').value.trim());
+    fd.append('category_id', document.getElementById('prodCategorySelect').value);
+    fd.append('supplier_id', document.getElementById('prodSupplierSelect').value);
+    fd.append('price', document.getElementById('prodPriceInput').value);
+    fd.append('cost', document.getElementById('prodCostInput').value);
+    fd.append('stock', document.getElementById('prodStockInput').value || '0');
+    fd.append('min_stock', document.getElementById('prodMinStockInput').value || '5');
+    fd.append('expiry_date', document.getElementById('prodExpiryInput').value || '');
+    const imgFile = document.getElementById('prodImageInput').files[0];
+    if (imgFile) fd.append('image', imgFile);
+
+    try {
+      if (id) await apiRequest(`/api/products/${id}`, { method: 'PUT', body: fd });
+      else await apiRequest('/api/products', { method: 'POST', body: fd });
+      closeModal('productModal');
+      await loadProductsView();
+      if (typeof refreshAlerts === 'function') refreshAlerts();
+      showToast('تم حفظ المنتج بنجاح', 'success');
+    } catch (err) {
+      showAlert(err.message);
+    }
+  });
+
+  // Suppliers modal
+  document.getElementById('openSuppliersBtn').addEventListener('click', async () => {
+    await renderSuppliersModal();
+    openModal('suppliersModal');
+  });
+
+  document.getElementById('supplierForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await apiRequest('/api/suppliers', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: document.getElementById('supName').value.trim(),
+          phone: document.getElementById('supPhone').value.trim(),
+          address: document.getElementById('supAddress').value.trim()
+        })
+      });
+      document.getElementById('supplierForm').reset();
+      await renderSuppliersModal();
+      showToast('تم إضافة المورد', 'success');
+    } catch (err) {
+      showAlert(err.message);
+    }
+  });
+
+  // Stock adjustment
+  document.getElementById('stockAdjustForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const id = document.getElementById('adjustProdId').value;
+    try {
+      await apiRequest(`/api/products/${id}/adjust-stock`, {
+        method: 'POST',
+        body: JSON.stringify({
+          type: document.getElementById('adjustTypeSelect').value,
+          quantity: Number(document.getElementById('adjustQtyInput').value),
+          reason: document.getElementById('adjustReasonInput').value.trim()
+        })
+      });
+      closeModal('stockAdjustModal');
+      await loadProductsView();
+      if (typeof refreshAlerts === 'function') refreshAlerts();
+      showToast('تم تحديث المخزون بنجاح', 'success');
+    } catch (err) {
+      showAlert(err.message);
+    }
+  });
+
+  // Details tabs & variant add
+  document.getElementById('detTabVariantsBtn').addEventListener('click', () => {
+    document.getElementById('detPaneVariants').classList.remove('hidden');
+    document.getElementById('detPaneMovements').classList.add('hidden');
+  });
+  document.getElementById('detTabMovementsBtn').addEventListener('click', () => {
+    document.getElementById('detPaneVariants').classList.add('hidden');
+    document.getElementById('detPaneMovements').classList.remove('hidden');
+  });
+
+  document.getElementById('addVariantForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!ProdState.activeDetailsProductId) return;
+    try {
+      await apiRequest(`/api/products/${ProdState.activeDetailsProductId}/variants`, {
+        method: 'POST',
+        body: JSON.stringify({
+          name: document.getElementById('varNameInput').value.trim(),
+          barcode: document.getElementById('varBarcodeInput').value.trim(),
+          price: Number(document.getElementById('varPriceInput').value),
+          stock: Number(document.getElementById('varStockInput').value) || 0
+        })
+      });
+      document.getElementById('addVariantForm').reset();
+      openProductDetails(ProdState.activeDetailsProductId);
+    } catch (err) {
+      showAlert(err.message);
+    }
+  });
+});
