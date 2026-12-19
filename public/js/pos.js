@@ -8,8 +8,39 @@ const PosState = {
   activeTabId: 1,
   nextTabSeq: 2,
   checkoutBusy: false,
-  stale: false
+  stale: false,
+  total: 0,          // products matching the current category/search on the server
+  querySeq: 0,       // ignores late responses from older searches
+  catalogEmpty: false
 };
+
+const POS_PAGE = 60;
+
+// The catalog can hold 100k+ products, so the POS asks the main computer for one page at a time
+// (category + search are filtered server-side) instead of downloading the whole list.
+function fetchPosPage(offset, limit) {
+  const params = new URLSearchParams({ paged: '1', offset: String(offset), limit: String(limit) });
+  if (PosState.selectedCategory !== 'all') params.set('category_id', PosState.selectedCategory);
+  const q = PosState.searchQuery.trim();
+  if (q) params.set('search', q);
+  return apiRequest(`/api/products?${params.toString()}`);
+}
+
+async function queryPosProducts(limit = POS_PAGE) {
+  const seq = ++PosState.querySeq;
+  try {
+    const res = await fetchPosPage(0, limit);
+    if (seq !== PosState.querySeq) return false;
+    PosState.products = res.items;
+    PosState.total = res.total;
+    if (PosState.selectedCategory === 'all' && !PosState.searchQuery.trim()) PosState.catalogEmpty = res.total === 0;
+    drawPosProducts();
+    return true;
+  } catch (err) {
+    if (seq === PosState.querySeq) showToast(err.message, 'error');
+    return false;
+  }
+}
 
 function newClientRef() {
   if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID();
@@ -39,12 +70,11 @@ function applyStockUpdates(updates) {
 // Reload products & categories in the background without losing the cashier's place
 async function refreshPosCatalogSilently() {
   try {
-    const [cats, prods] = await Promise.all([apiRequest('/api/categories'), apiRequest('/api/products')]);
-    PosState.categories = cats;
-    PosState.products = prods;
+    PosState.categories = await apiRequest('/api/categories');
     PosState.stale = false;
     renderPosCategories();
-    renderPosProducts(false);
+    // re-fetch the rows the cashier is looking at (keeps "load more" progress)
+    await queryPosProducts(Math.max(POS_PAGE, Math.min(500, PosState.products.length)));
   } catch { /* ignore: will retry on next event */ }
 }
 
@@ -185,16 +215,11 @@ function renderPosTabsBar() {
 async function loadPosData() {
   if (PosState.tabs.length === 0) initPosTabs();
   try {
-    const [cats, prods] = await Promise.all([
-      apiRequest('/api/categories'),
-      apiRequest('/api/products')
-    ]);
-    PosState.categories = cats;
-    PosState.products = prods;
     syncInputsFromActiveTab();
-    renderPosCategories();
-    renderPosProducts();
     renderCart();
+    PosState.categories = await apiRequest('/api/categories');
+    renderPosCategories();
+    await queryPosProducts();
     renderPosTabsBar();
   } catch (err) {
     showToast(err.message, 'error');
@@ -218,26 +243,24 @@ function renderPosCategories() {
   });
 }
 
+// resetLimit=true: new category/search -> ask the server. false: redraw the rows already loaded
+// (stock update, settings change).
 function renderPosProducts(resetLimit = true) {
-  if (resetLimit) PosState.renderLimit = 60;
-  const grid = document.getElementById('posProductsGrid');
-  const q = PosState.searchQuery.trim().toLowerCase();
-  const filtered = PosState.products.filter((p) => {
-    const catMatch = PosState.selectedCategory === 'all' || String(p.category_id) === String(PosState.selectedCategory);
-    const varMatch = (p.variants || []).some((v) => (v.barcode || '').toLowerCase().includes(q));
-    const searchMatch = !q || p.name.toLowerCase().includes(q) || p.barcode.toLowerCase().includes(q) || varMatch;
-    return catMatch && searchMatch;
-  });
+  if (resetLimit) return queryPosProducts();
+  drawPosProducts();
+  return Promise.resolve(true);
+}
 
-  if (filtered.length === 0) {
-    grid.innerHTML = PosState.products.length === 0
+function drawPosProducts() {
+  const grid = document.getElementById('posProductsGrid');
+  const visible = PosState.products;
+
+  if (visible.length === 0) {
+    grid.innerHTML = PosState.catalogEmpty
       ? `<div class="pos-empty-state"><div class="pos-empty-icon">📦</div><div class="pos-empty-title">لا توجد منتجات بعد</div><div>أضف منتجاتك من شاشة <strong>المنتجات</strong> أو استوردها من ملف Excel / CSV</div></div>`
       : `<div class="pos-empty-state"><div class="pos-empty-icon">🔍</div><div class="pos-empty-title">لا توجد نتائج</div><div>جرّب اسماً آخر أو امسح الباركود مرة أخرى</div></div>`;
     return;
   }
-
-  const limit = PosState.renderLimit || 60;
-  const visible = filtered.slice(0, limit);
 
   let html = visible.map((p) => {
     const imgHtml = p.image
@@ -259,11 +282,11 @@ function renderPosProducts(resetLimit = true) {
     `;
   }).join('');
 
-  if (filtered.length > visible.length) {
+  if (PosState.total > visible.length) {
     html += `
       <div style="grid-column:1/-1; text-align:center; padding:12px;">
         <button id="posLoadMoreBtn" class="btn btn-outline">
-          عرض المزيد (يظهر ${visible.length.toLocaleString('en-US')} من ${filtered.length.toLocaleString('en-US')} منتج)
+          عرض المزيد (يظهر ${visible.length.toLocaleString('en-US')} من ${PosState.total.toLocaleString('en-US')} منتج)
         </button>
       </div>
     `;
@@ -286,9 +309,20 @@ function renderPosProducts(resetLimit = true) {
     });
   });
 
-  document.getElementById('posLoadMoreBtn')?.addEventListener('click', () => {
-    PosState.renderLimit = (PosState.renderLimit || 60) + 60;
-    renderPosProducts(false);
+  document.getElementById('posLoadMoreBtn')?.addEventListener('click', async (e) => {
+    e.target.disabled = true;
+    const seq = PosState.querySeq;
+    try {
+      const res = await fetchPosPage(PosState.products.length, POS_PAGE);
+      if (seq !== PosState.querySeq) return;
+      const have = new Set(PosState.products.map((p) => p.id));
+      PosState.products = PosState.products.concat(res.items.filter((p) => !have.has(p.id)));
+      PosState.total = res.total;
+      drawPosProducts();
+    } catch (err) {
+      showToast(err.message, 'error');
+      e.target.disabled = false;
+    }
   });
 }
 
@@ -423,20 +457,32 @@ function updateCartTotals() {
   }
 }
 
-// Find a product (or variant) by exact barcode and add it to the cart. Returns true if found.
-function addByBarcode(code) {
+// Find a product (or variant) by exact barcode and add it to the cart.
+// Resolves true (added), false (barcode not in the catalog) or null (could not reach the main computer).
+function addFoundProduct(p, variant) {
+  if (variant) addToCart(p, variant);
+  else if (p.variants && p.variants.length > 0) openVariantPicker(p);
+  else addToCart(p);
+}
+
+async function addByBarcode(code) {
   code = String(code || '').trim();
   if (!code) return false;
   for (const p of PosState.products) {
-    if (p.barcode === code) {
-      if (p.variants && p.variants.length > 0) openVariantPicker(p);
-      else addToCart(p);
-      return true;
-    }
+    if (p.barcode === code) { addFoundProduct(p); return true; }
     const mv = (p.variants || []).find((v) => v.barcode === code);
-    if (mv) { addToCart(p, mv); return true; }
+    if (mv) { addFoundProduct(p, mv); return true; }
   }
-  return false;
+  try {
+    const r = await apiRequest(`/api/products/lookup?barcode=${encodeURIComponent(code)}`);
+    addFoundProduct(r.product, r.variant);
+    return true;
+  } catch (err) {
+    if (err.status === 404) return false;
+    playBeep('error');
+    showToast(err.message, 'error');
+    return null;
+  }
 }
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -449,24 +495,26 @@ document.addEventListener('DOMContentLoaded', () => {
     searchTimer = setTimeout(() => {
       PosState.searchQuery = searchInput.value;
       renderPosProducts(true);
-    }, 120);
+    }, 220);
   });
-  searchInput.addEventListener('keydown', (e) => {
+  searchInput.addEventListener('keydown', async (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
       const code = searchInput.value.trim();
       if (!code) return;
       clearTimeout(searchTimer);
-      if (addByBarcode(code)) {
+      const found = await addByBarcode(code);
+      if (found === null) return;
+      if (found) {
         searchInput.value = '';
-        PosState.searchQuery = '';
-        renderPosProducts(true);
+        if (PosState.searchQuery) { PosState.searchQuery = ''; renderPosProducts(true); }
         return;
       }
-      // Not an exact barcode: if the search shows exactly one product, add it
-      const q = code.toLowerCase();
-      const matches = PosState.products.filter((p) => p.name.toLowerCase().includes(q) || p.barcode.toLowerCase().includes(q));
-      if (matches.length === 1 && !(matches[0].variants && matches[0].variants.length)) {
+      // Not an exact barcode: if the search finds exactly one product, add it
+      PosState.searchQuery = code;
+      await queryPosProducts();
+      const matches = PosState.products;
+      if (PosState.total === 1 && matches.length === 1 && !(matches[0].variants && matches[0].variants.length)) {
         addToCart(matches[0]);
         searchInput.value = '';
         PosState.searchQuery = '';
@@ -477,9 +525,6 @@ document.addEventListener('DOMContentLoaded', () => {
         playBeep('error');
         showToast(`الباركود ${code} غير موجود في المنتجات`, 'error');
         searchInput.select();
-      } else {
-        PosState.searchQuery = code;
-        renderPosProducts(true);
       }
     }
   });
@@ -502,10 +547,12 @@ document.addEventListener('DOMContentLoaded', () => {
         e.preventDefault();
         const code = scanBuffer;
         scanBuffer = '';
-        if (!addByBarcode(code)) {
-          playBeep('error');
-          showToast(`الباركود ${code} غير موجود في المنتجات`, 'error');
-        }
+        addByBarcode(code).then((found) => {
+          if (found === false) {
+            playBeep('error');
+            showToast(`الباركود ${code} غير موجود في المنتجات`, 'error');
+          }
+        });
       }
       scanBuffer = '';
       return;

@@ -1,6 +1,6 @@
 {
   "name": "spardex-cashier-pro",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "description": "Spardex Cashier Pro — نظام الكاشير ونقاط البيع الاحترافي من شركة Spardex Lab LLC",
   "author": "Spardex Lab LLC <info@spardexlab.site>",
   "homepage": "https://www.spardexlab.site/",
@@ -8,7 +8,9 @@
   "scripts": {
     "start": "electron .",
     "server": "node server.js",
-    "seed": "node scripts/seed-iraq-10000.js",
+    "seed": "node scripts/seed-iraq-catalog.js --count 10000",
+    "seed:100k": "node scripts/seed-iraq-catalog.js",
+    "catalog:csv": "node scripts/seed-iraq-catalog.js --stock zero --csv dist/iraq-catalog-100000.csv",
     "build:exe": "electron-builder --win dir",
     "build:installer": "electron-builder --win nsis --x64",
     "build:portable": "electron-builder --win portable --x64",

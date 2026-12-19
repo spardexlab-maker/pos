@@ -3,22 +3,24 @@ const ProdState = {
   suppliers: [],
   products: [],
   selectedCategoryId: 'all',
+  search: '',
+  total: 0,
+  querySeq: 0,
   activeDetailsProductId: null,
   activeBarcodeProduct: null
 };
 
 async function loadProductsView() {
   try {
-    const [cats, sups, prods] = await Promise.all([
+    const [cats, sups] = await Promise.all([
       apiRequest('/api/categories'),
-      apiRequest('/api/suppliers'),
-      apiRequest('/api/products')
+      apiRequest('/api/suppliers')
     ]);
     ProdState.categories = cats;
     ProdState.suppliers = sups;
-    ProdState.products = prods;
     renderManageCategories();
-    renderManageProducts();
+    // keep how many rows were already shown (e.g. after editing a product further down)
+    await queryManageProducts(Math.max(PROD_PAGE, Math.min(500, ProdState.products.length)));
   } catch (err) {
     showToast(err.message, 'error');
   }
@@ -86,25 +88,48 @@ function renderManageCategories() {
   });
 }
 
+const PROD_PAGE = 50;
+
+function fetchManagePage(offset, limit) {
+  const params = new URLSearchParams({ paged: '1', offset: String(offset), limit: String(limit) });
+  if (ProdState.selectedCategoryId !== 'all') params.set('category_id', ProdState.selectedCategoryId);
+  if (ProdState.search.trim()) params.set('search', ProdState.search.trim());
+  return apiRequest(`/api/products?${params.toString()}`);
+}
+
+async function queryManageProducts(limit = PROD_PAGE) {
+  const seq = ++ProdState.querySeq;
+  try {
+    const res = await fetchManagePage(0, limit);
+    if (seq !== ProdState.querySeq) return;
+    ProdState.products = res.items;
+    ProdState.total = res.total;
+    drawManageProducts();
+  } catch (err) {
+    if (seq === ProdState.querySeq) showToast(err.message, 'error');
+  }
+}
+
+// resetLimit=true: category/search changed -> ask the server; false: redraw loaded rows
 function renderManageProducts(resetLimit = true) {
-  if (resetLimit) ProdState.renderLimit = 50;
+  if (resetLimit) return queryManageProducts();
+  drawManageProducts();
+  return Promise.resolve();
+}
+
+function drawManageProducts() {
   const tbody = document.getElementById('productsTableBody');
-  const rows = ProdState.products.filter((p) =>
-    ProdState.selectedCategoryId === 'all' || String(p.category_id) === String(ProdState.selectedCategoryId)
-  );
+  const visible = ProdState.products;
 
   const headingBase = ProdState.selectedCategoryId === 'all'
     ? 'كل المنتجات'
     : (ProdState.categories.find((c) => String(c.id) === String(ProdState.selectedCategoryId))?.name || 'كل المنتجات');
-  document.getElementById('selectedCategoryHeading').textContent = `${headingBase} (${rows.length.toLocaleString('en-US')})`;
+  document.getElementById('selectedCategoryHeading').textContent = `${headingBase} (${ProdState.total.toLocaleString('en-US')})`;
 
-  if (rows.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="8" style="color:var(--muted); padding:26px;">لا توجد منتجات</td></tr>`;
+  if (visible.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="8" style="color:var(--muted); padding:26px;">${ProdState.search.trim() ? 'لا توجد نتائج للبحث' : 'لا توجد منتجات'}</td></tr>`;
     return;
   }
-
-  const limit = ProdState.renderLimit || 50;
-  const visible = rows.slice(0, limit);
 
   let html = visible.map((p) => {
     const imgHtml = p.image
@@ -132,12 +157,12 @@ function renderManageProducts(resetLimit = true) {
     `;
   }).join('');
 
-  if (rows.length > visible.length) {
+  if (ProdState.total > visible.length) {
     html += `
       <tr>
         <td colspan="8" style="padding:14px;">
           <button id="prodLoadMoreBtn" class="btn btn-outline">
-            عرض المزيد (يظهر ${visible.length.toLocaleString('en-US')} من ${rows.length.toLocaleString('en-US')} منتج)
+            عرض المزيد (يظهر ${visible.length.toLocaleString('en-US')} من ${ProdState.total.toLocaleString('en-US')} منتج)
           </button>
         </td>
       </tr>
@@ -146,9 +171,20 @@ function renderManageProducts(resetLimit = true) {
 
   tbody.innerHTML = html;
 
-  document.getElementById('prodLoadMoreBtn')?.addEventListener('click', () => {
-    ProdState.renderLimit = (ProdState.renderLimit || 50) + 100;
-    renderManageProducts(false);
+  document.getElementById('prodLoadMoreBtn')?.addEventListener('click', async (e) => {
+    e.target.disabled = true;
+    const seq = ProdState.querySeq;
+    try {
+      const res = await fetchManagePage(ProdState.products.length, 100);
+      if (seq !== ProdState.querySeq) return;
+      const have = new Set(ProdState.products.map((p) => p.id));
+      ProdState.products = ProdState.products.concat(res.items.filter((p) => !have.has(p.id)));
+      ProdState.total = res.total;
+      drawManageProducts();
+    } catch (err) {
+      showToast(err.message, 'error');
+      e.target.disabled = false;
+    }
   });
 
   tbody.querySelectorAll('[data-barcode-prod]').forEach((btn) => {
@@ -353,6 +389,15 @@ async function renderSuppliersModal() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+  let prodSearchTimer = null;
+  document.getElementById('prodSearchInput')?.addEventListener('input', (e) => {
+    clearTimeout(prodSearchTimer);
+    prodSearchTimer = setTimeout(() => {
+      ProdState.search = e.target.value;
+      queryManageProducts();
+    }, 250);
+  });
+
   // Auto-generate barcode
   document.getElementById('genBarcodeBtn').addEventListener('click', () => {
     const code = '629' + String(Math.floor(100000000 + Math.random() * 900000000));

@@ -28,6 +28,13 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
 
+      # Ready-to-import Iraqi product catalogs (stock 0, approximate prices) for the in-app CSV import
+      - name: Generate product catalogs (CSV)
+        shell: bash
+        run: |
+          node scripts/seed-iraq-catalog.js --stock zero --csv dist/iraq-catalog-100000.csv
+          node scripts/seed-iraq-catalog.js --stock zero --count 10000 --csv dist/iraq-catalog-10000.csv
+
       - name: Read version
         id: ver
         shell: bash
@@ -37,7 +44,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Spardex-Cashier-Pro-${{ steps.ver.outputs.version }}-Windows
-          path: dist/*.exe
+          path: |
+            dist/*.exe
+            dist/*.csv
           if-no-files-found: error
 
       # Publish the two .exe files on the repository "Releases" page (easy download link)
@@ -48,9 +57,12 @@ jobs:
           name: Spardex Cashier Pro v${{ steps.ver.outputs.version }}
           target_commitish: ${{ github.sha }}
           prerelease: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
-          files: dist/*.exe
+          files: |
+            dist/*.exe
+            dist/*.csv
           body: |
             ## Spardex Cashier Pro v${{ steps.ver.outputs.version }} — Spardex Lab LLC
             - `Spardex Cashier Pro Setup ${{ steps.ver.outputs.version }}.exe` — ملف التنصيب (موصى به)
             - `Spardex Cashier Pro ${{ steps.ver.outputs.version }} Portable.exe` — نسخة محمولة تعمل بدون تنصيب
+            - `iraq-catalog-100000.csv` / `iraq-catalog-10000.csv` — كتالوج منتجات عراقية جاهز للاستيراد (المنتجات ← استيراد Excel/CSV). الأسعار تقديرية ويجب مراجعتها.
             دليل الربط بين جهازين: docs/دليل-التنصيب-والربط.md

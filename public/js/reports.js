@@ -94,8 +94,9 @@ async function fetchAndRenderReports() {
           return `<tr><td>${escapeHtml(p.barcode)}</td><td>${escapeHtml(p.name)}</td><td>${escapeHtml(p.category_name)}</td><td>${fmt(p.cost)}</td><td>${fmt(p.price)}</td><td><strong>${p.stock}</strong></td><td>${expiryBadgeHtml(p.expiry_date)}</td><td>${badge}</td></tr>`;
         }).join('')
       : `<tr><td colspan="8" style="color:var(--muted);">لا توجد منتجات</td></tr>`;
-    if (data.inventory.length > invSlice.length) {
-      invHtml += `<tr><td colspan="8" style="color:var(--muted); font-weight:700;">يظهر أقل ${invSlice.length} منتج مخزوناً من أصل ${data.inventory.length.toLocaleString('en-US')} منتج</td></tr>`;
+    const invTotal = data.inventoryTotal ?? data.inventory.length;
+    if (invTotal > invSlice.length) {
+      invHtml += `<tr><td colspan="8" style="color:var(--muted); font-weight:700;">يظهر أقل ${invSlice.length} منتج مخزوناً من أصل ${invTotal.toLocaleString('en-US')} منتج</td></tr>`;
     }
     document.getElementById('repInventoryBody').innerHTML = invHtml;
 

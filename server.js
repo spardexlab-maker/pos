@@ -97,7 +97,7 @@ const storage = multer.diskStorage({
   }
 });
 const upload = multer({ storage, limits: { fileSize: 10 * 1024 * 1024 } });
-const uploadMemory = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
+const uploadMemory = multer({ storage: multer.memoryStorage(), limits: { fileSize: 60 * 1024 * 1024 } }); // CSV catalogs up to ~400k rows
 
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
@@ -317,7 +317,7 @@ app.get('/api/alerts', requireAuth, (_req, res) => {
   const lowStock = db.prepare(`
     SELECT id, barcode, name, stock, min_stock
     FROM products
-    WHERE stock <= min_stock
+    WHERE min_stock > 0 AND stock <= min_stock
     ORDER BY stock ASC
     LIMIT 50
   `).all();
@@ -528,9 +528,72 @@ app.post('/api/products/import-csv', requireAuth, requirePermission('products'),
   }
 });
 
+// Variants for a set of product ids only (a full catalog can hold 100k+ products)
+function attachVariants(db, products) {
+  if (products.length === 0) return products;
+  const ids = products.map((p) => p.id);
+  const map = new Map();
+  for (let i = 0; i < ids.length; i += 500) {
+    const chunk = ids.slice(i, i + 500);
+    const rows = db.prepare(`SELECT * FROM product_variants WHERE product_id IN (${chunk.map(() => '?').join(',')}) ORDER BY id ASC`).all(...chunk);
+    for (const v of rows) {
+      if (!map.has(v.product_id)) map.set(v.product_id, []);
+      map.get(v.product_id).push(v);
+    }
+  }
+  for (const p of products) p.variants = map.get(p.id) || [];
+  return products;
+}
+
+// Exact barcode lookup (product or variant) used by the scanner on the POS screen
+app.get('/api/products/lookup', requireAuth, (req, res) => {
+  const code = String(req.query.barcode || '').trim();
+  if (!code) return res.status(400).json({ error: 'الباركود مطلوب' });
+  const db = getDb();
+  let product = db.prepare('SELECT p.*, c.name AS category_name FROM products p LEFT JOIN categories c ON p.category_id = c.id WHERE p.barcode = ?').get(code);
+  let variant = null;
+  if (!product) {
+    variant = db.prepare('SELECT * FROM product_variants WHERE barcode = ? AND barcode <> \'\' LIMIT 1').get(code) || null;
+    if (variant) product = db.prepare('SELECT p.*, c.name AS category_name FROM products p LEFT JOIN categories c ON p.category_id = c.id WHERE p.id = ?').get(variant.product_id);
+  }
+  if (!product) return res.status(404).json({ error: `الباركود ${code} غير موجود في المنتجات` });
+  attachVariants(db, [product]);
+  res.json({ product, variant });
+});
+
 app.get('/api/products', requireAuth, (req, res) => {
   const db = getDb();
   const { category_id, search } = req.query;
+  if (req.query.paged) {
+    // Server-side paging + search: the POS and products screens fetch one page at a time
+    const where = ['1=1'];
+    const params = [];
+    if (category_id && category_id !== 'all') { where.push('p.category_id = ?'); params.push(Number(category_id)); }
+    const q = String(search || '').trim();
+    if (q) {
+      const like = `%${q}%`;
+      where.push(`(p.name LIKE ? OR p.barcode LIKE ? OR EXISTS (SELECT 1 FROM product_variants v WHERE v.product_id = p.id AND v.barcode LIKE ?))`);
+      params.push(like, like, like);
+    }
+    const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 60));
+    const offset = Math.max(0, Number(req.query.offset) || 0);
+    const whereSql = where.join(' AND ');
+    const total = db.prepare(`SELECT COUNT(*) AS n FROM products p WHERE ${whereSql}`).get(...params).n;
+    // Exact barcode / name-prefix matches first, then catalog order
+    const order = q ? 'CASE WHEN p.barcode = ? THEN 0 WHEN p.name LIKE ? THEN 1 ELSE 2 END, p.id ASC' : 'p.id ASC';
+    const orderParams = q ? [q, `${q}%`] : [];
+    const items = db.prepare(`
+      SELECT p.*, c.name AS category_name, s.name AS supplier_name
+      FROM products p
+      LEFT JOIN categories c ON p.category_id = c.id
+      LEFT JOIN suppliers s ON p.supplier_id = s.id
+      WHERE ${whereSql}
+      ORDER BY ${order}
+      LIMIT ? OFFSET ?
+    `).all(...params, ...orderParams, limit, offset);
+    attachVariants(db, items);
+    return res.json({ items, total, offset, limit });
+  }
   let sql = `
     SELECT p.*, c.name AS category_name, s.name AS supplier_name
     FROM products p
@@ -1226,7 +1289,7 @@ app.get('/api/reports/overview', requireAuth, requirePermission('reports'), (req
     WHERE ${where}
   `).get(...params);
 
-  const lowStockCount = db.prepare('SELECT COUNT(*) AS cnt FROM products WHERE stock <= min_stock').get().cnt;
+  const lowStockCount = db.prepare('SELECT COUNT(*) AS cnt FROM products WHERE min_stock > 0 AND stock <= min_stock').get().cnt;
 
   // Expenses in selected date range
   const expClauses = ['1=1'];
@@ -1294,7 +1357,10 @@ app.get('/api/reports/overview', requireAuth, requirePermission('reports'), (req
     FROM products p
     LEFT JOIN categories c ON p.category_id = c.id
     ORDER BY p.stock ASC, p.id ASC
+    LIMIT 200
   `).all();
+  // the screen shows the 200 lowest-stock products; with 100k products the full list would be ~10MB
+  const inventoryTotal = db.prepare('SELECT COUNT(*) AS cnt FROM products').get().cnt;
 
   const invoices = db.prepare(`
     SELECT s.*
@@ -1327,7 +1393,7 @@ app.get('/api/reports/overview', requireAuth, requirePermission('reports'), (req
       invoice_count: kpi.invoice_count,
       low_stock_count: lowStockCount
     },
-    dailySales, byProduct, byCategory, bestCashier, inventory, invoices, activity, expensesList, expensesByCategory
+    dailySales, byProduct, byCategory, bestCashier, inventory, inventoryTotal, invoices, activity, expensesList, expensesByCategory
   });
 });
 

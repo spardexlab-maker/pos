@@ -1,12 +1,12 @@
 # CLAUDE.md — Project Handoff & Engineering Guide
 
-This file provides complete context for **Claude** (or any developer) taking over **Spardex Cashier Pro** (`v2.5.0`) by **Spardex Lab LLC**.
+This file provides complete context for **Claude** (or any developer) taking over **Spardex Cashier Pro** (`v2.6.0`) by **Spardex Lab LLC**.
 
 ---
 
 ## 1. Brand & Company Identity
 - **App Name:** `Spardex Cashier Pro`
-- **Version:** `2.5.0`
+- **Version:** `2.6.0`
 - **Company:** `Spardex Lab LLC` (`شركة سباردكس لاب للحلول البرمجية`)
 - **Tagline:** `برمجيات تُبنى بعناية` / `Software, thoughtfully built.`
 - **Website:** `https://www.spardexlab.site/`
@@ -96,7 +96,8 @@ This file provides complete context for **Claude** (or any developer) taking ove
 | `public/js/reports.js` | 7 report tabs, Chart.js line & doughnut charts, True Net Profit (`sales_profit - expenses`), Invoice inspection, Partial/Full Sales Returns, CSV export & PDF print |
 | `public/js/users.js` | Users CRUD, granular permissions, cashier performance stats modal |
 | `public/js/settings.js` | Store info/logo, currency/sound/expiry config, instant backup, native folder browse, auto-backup config, external `.db` restore |
-| `scripts/seed-iraq-10000.js` | Generates & seeds 10,000 realistic Iraqi supermarket products across 20 categories with 2025/2026 IQD pricing |
+| `scripts/seed-iraq-catalog.js` | Deterministic Iraqi catalog generator (default 100,000 products, 38 categories): seeds a DB (`INSERT OR IGNORE`) or writes an import CSV (`--csv`, `--count`, `--stock demo|zero`, `--seed`) |
+| `scripts/iraq-catalog-data.js` | Catalog templates: category → lines `{brands, items:[[name, variants, sizes?, brands?]], sizes}`; tiers L/S/P; prices are APPROXIMATE IQD estimates |
 
 ---
 
@@ -115,6 +116,12 @@ This file provides complete context for **Claude** (or any developer) taking ove
 2. ~~Bundle `Chart.js` & `JsBarcode` locally~~ (done in v2.3.0). ~~Multi-terminal LAN mode~~ (done in v2.3.0).
 3. **Customers & Credit/Debt Ledger (`العملاء والديون / الآجل`):** Credit sales, partial/full debt repayments, payment receipts, customer statements.
 5. **Dual Currency (`IQD + USD`)** with daily exchange rate.
+
+### v2.6.0 large-catalog notes
+- Never load the full product list in the UI. POS and products screens use `GET /api/products?paged=1&limit&offset&category_id&search` → `{items,total,offset,limit}` (exact barcode first, then name prefix). Barcode scan/Enter falls back to `GET /api/products/lookup?barcode=` (product or variant). The non-paged `GET /api/products` still exists for compatibility.
+- Generated barcodes are EAN-13 with prefix `29` (GS1 in-store range) so they never collide with manufacturer barcodes. A barcode is tied to the product's position in the full template list (not to `--count`/`--stock`), so the 10k and 100k files agree; editing `iraq-catalog-data.js` can renumber later products.
+- Low-stock alerts/counts use `min_stock > 0 AND stock <= min_stock` (min_stock 0 = no alert). Reports overview returns only the 200 lowest-stock products + `inventoryTotal`.
+- The release workflow attaches `iraq-catalog-100000.csv` and `iraq-catalog-10000.csv` (`--stock zero`). Measured with 100k products: paged query 7–60 ms, CSV import ~1 s.
 
 ### v2.5.0 UI notes
 - No animation library: motion is short CSS only (modal/toast/view/cart-row flash) and disabled under `prefers-reduced-motion`. Keep it that way for low-end POS hardware.

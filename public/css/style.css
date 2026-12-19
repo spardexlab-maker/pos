@@ -2290,3 +2290,5 @@ body.dark-mode .product-card { border-top: 4px solid hsl(var(--hue, 214) 75% 60%
 .file-pick-name { font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-pick.has-file .file-pick-name { color: var(--text); font-weight: 700; }
 .file-pick:focus-within .file-pick-btn { outline: 2px solid var(--primary); outline-offset: 2px; }
+.products-toolbar { gap: 12px; flex-wrap: wrap; }
+.prod-search { flex: 1 1 220px; max-width: 340px; }

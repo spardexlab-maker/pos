@@ -250,6 +250,9 @@ function initDatabase() {
   conn.exec('CREATE INDEX IF NOT EXISTS idx_sales_created_at ON sales(created_at);');
   conn.exec('CREATE INDEX IF NOT EXISTS idx_sale_items_sale_id ON sale_items(sale_id);');
   conn.exec('CREATE INDEX IF NOT EXISTS idx_stock_movements_product ON stock_movements(product_id);');
+  conn.exec('CREATE INDEX IF NOT EXISTS idx_products_category ON products(category_id);');
+  conn.exec('CREATE INDEX IF NOT EXISTS idx_variants_product ON product_variants(product_id);');
+  conn.exec('CREATE INDEX IF NOT EXISTS idx_variants_barcode ON product_variants(barcode);');
   conn.exec("DELETE FROM sessions WHERE last_seen < datetime('now', 'localtime', '-30 days');");
   // v2.4.0 — shifts (Z report)
   ensureColumn(conn, 'sales', 'shift_id', 'INTEGER');
