@@ -206,6 +206,8 @@ app.post('/api/auth/login', (req, res) => {
 
   res.json({
     token,
+    // Default password still in use: the UI asks the admin to change it (the app is reachable over the LAN)
+    weak_password: String(password) === '123456',
     user: {
       id: user.id,
       full_name: user.full_name,

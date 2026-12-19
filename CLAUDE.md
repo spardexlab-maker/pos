@@ -1,12 +1,12 @@
 # CLAUDE.md — Project Handoff & Engineering Guide
 
-This file provides complete context for **Claude** (or any developer) taking over **Spardex Cashier Pro** (`v2.2.0`) by **Spardex Lab LLC**.
+This file provides complete context for **Claude** (or any developer) taking over **Spardex Cashier Pro** (`v2.3.0`) by **Spardex Lab LLC**.
 
 ---
 
 ## 1. Brand & Company Identity
 - **App Name:** `Spardex Cashier Pro`
-- **Version:** `2.2.0`
+- **Version:** `2.3.0`
 - **Company:** `Spardex Lab LLC` (`شركة سباردكس لاب للحلول البرمجية`)
 - **Tagline:** `برمجيات تُبنى بعناية` / `Software, thoughtfully built.`
 - **Website:** `https://www.spardexlab.site/`
@@ -22,11 +22,19 @@ This file provides complete context for **Claude** (or any developer) taking ove
 ## 2. Tech Stack & Architecture
 - **Runtime:** Node.js v24 (uses built-in `node:sqlite` `DatabaseSync` — zero native C++ rebuilds required!)
 - **Backend:** Express (`server.js`), `bcryptjs`, `multer`.
-  - Exports `{ app, startServer, runExitBackupIfEnabled }` so Electron runs Express in-process on an ephemeral localhost port (`127.0.0.1:0`).
+  - Exports `{ app, startServer, runExitBackupIfEnabled }`. `startServer(port, host)`: Electron runs Express in-process on `0.0.0.0:4590` (main computer) so other cashier terminals on the LAN can connect. `npm run server` listens on `0.0.0.0:3000`.
 - **Desktop Wrapper:** Electron v45 + `electron-builder` (NSIS installer target, `oneClick: false`, `allowToChangeInstallationDirectory: true`).
-  - `electron/main.js`: launches embedded Express server, opens maximized `BrowserWindow`, handles `dialog:selectFolder` IPC, opens external links via `shell.openExternal`, and runs `runExitBackupIfEnabled()` on `window-all-closed`.
-  - `electron/preload.js`: exposes `window.spardexDesktop.selectFolder()`.
-- **Frontend:** Vanilla HTML/CSS/JS under `public/` (`Chart.js` + `JsBarcode` via CDN).
+  - `electron/main.js`: single-instance lock; reads `terminal-config.json`; first run → `electron/ui/setup.html` wizard. **server** mode = start embedded Express on `0.0.0.0:<port>` + UDP discovery responder, load `http://127.0.0.1:<port>`. **client** mode = health-check `http://<serverHost>:<port>` (auto re-discover if the IP changed), load it, or show `electron/ui/offline.html` (auto-retry). Exit backup on `will-quit`/`window-all-closed` (server mode only). Elevated `netsh` firewall rule helper. `SPARDEX_NO_RELAUNCH=1` disables self-relaunch (tests only).
+  - `electron/config.js`: terminal config `{ mode: server|client, terminalName, serverHost, serverHostName, port }` stored in `%APPDATA%\super-pos\super_pos_data\terminal-config.json`. Default TCP port `4590`, UDP discovery port `4591`.
+  - `electron/discovery.js`: UDP broadcast discovery (`SPARDEX_DISCOVER_V1`) + `GET /api/health` check.
+  - `electron/preload.js`: exposes `window.spardexDesktop` (`getInfo` [sync], `selectFolder`, `getConfig`, `saveConfig`, `discover`, `testServer`, `openSetup`, `cancelSetup`, `retryConnect`, `addFirewallRule`).
+- **Frontend:** Vanilla HTML/CSS/JS under `public/`. `Chart.js`, `JsBarcode` and the Cairo variable font are bundled in `public/vendor/` (fully offline).
+
+### Multi-terminal (LAN) model — v2.3.0
+- One **main computer** owns the SQLite DB; other terminals are thin clients that load the UI from it over HTTP. `node:sqlite` is synchronous, so every request runs atomically (no races between terminals); sales/returns use `BEGIN IMMEDIATE`.
+- Each request carries `X-Terminal-Name` (URL-encoded). Sales store `terminal_name`; checkout sends a `client_ref` UUID (unique index) so a retried/double-clicked checkout returns the same invoice instead of a duplicate.
+- **Live sync:** `GET /api/events` (Server-Sent Events, token in query). Events: `stock` (absolute stock values with a monotonic `seq`), `catalog`, `settings`, `reload` (after DB restore), `terminals`, `ping`. Client: `public/js/live.js` (status chip, offline banner, auto-reconnect via `/api/health`).
+- Sessions are persisted in the `sessions` table (survive server restarts). `GET /api/network/status` lists connected terminals.
 
 ---
 
@@ -34,7 +42,7 @@ This file provides complete context for **Claude** (or any developer) taking ove
 - **Live Packaged DB Path:** `%APPDATA%\super-pos\super_pos_data\data\super_pos.db`
   - **CRITICAL:** Keep `SUPER_POS_DATA_DIR` pointing to `path.join(app.getPath('appData'), 'super-pos', 'super_pos_data')` in `electron/main.js` so existing customer installations never lose data when upgrading to newer versions!
 - **Safe Migrations:** Uses `CREATE TABLE IF NOT EXISTS` and `ensureColumn(conn, table, column, def)`. Never drop/overwrite user tables on upgrade.
-- **14 Tables:**
+- **15 Tables:**
   1. `settings` (store info, `currency_symbol` default `د.ع`, `hide_decimals` default `true`, `enable_sound`, `expiry_alert_days`, `auto_backup_enabled` default `true`, `backup_path`, `last_auto_backup`)
   2. `users` (default seeded `admin` / `123456`, JSON `permissions`: `pos`, `products`, `expenses`, `reports`, `users`, `settings`)
   3. `categories`
@@ -49,6 +57,8 @@ This file provides complete context for **Claude** (or any developer) taking ove
   12. `expenses` (daily expenses by category)
   13. `activity_logs`
   14. `backups` (auto-retains last 30 automatic backups, supports external `.db` restore with automatic safety snapshot first)
+  15. `sessions` (v2.3.0 — persisted login tokens with `terminal_name`, pruned after 30 days idle)
+- v2.3.0 columns: `sales.terminal_name`, `sales.client_ref` (unique partial index). Indexes on `sales(created_at)`, `sale_items(sale_id)`, `stock_movements(product_id)`.
 
 ---
 
@@ -57,8 +67,15 @@ This file provides complete context for **Claude** (or any developer) taking ove
 | :--- | :--- |
 | `server.js` | Complete REST API (Auth, Alerts, Categories, Suppliers, Products, CSV Import, Sales, Returns, Expenses, Reports, Users, Settings, Backups & External Restore) |
 | `db/database.js` | SQLite initialization, WAL mode, safe column migrations, default settings & admin seed |
-| `electron/main.js` | Electron desktop lifecycle, embedded server boot, folder picker IPC, auto-backup on exit |
-| `electron/preload.js` | Context-isolated bridge (`window.spardexDesktop.selectFolder`) |
+| `electron/main.js` | Electron lifecycle, server/client terminal modes, setup & offline screens, IPC, firewall helper, auto-backup on exit |
+| `electron/config.js` | Terminal role config (`terminal-config.json`), default ports |
+| `electron/discovery.js` | UDP auto-discovery of the main computer + health check |
+| `electron/ui/` | `setup.html` (role wizard), `offline.html` (connecting screen), `ui.css` |
+| `electron/preload.js` | Context-isolated bridge (`window.spardexDesktop.*`) |
+| `public/js/live.js` | SSE live sync, connection status chip, offline banner, topbar clock |
+| `public/vendor/` | Bundled Chart.js, JsBarcode, Cairo font (offline) |
+| `docs/دليل-التنصيب-والربط.md` | Arabic install & two-terminal LAN setup guide for customers/technicians |
+| `.github/workflows/build-windows.yml` | Builds NSIS installer + portable exe on `windows-latest`, publishes to Releases `v<version>` |
 | `public/index.html` | Full RTL Arabic UI (Splash, Login, Sidebar, Topbar + Alerts Bell, 6 Views + all Modals + About Spardex Lab modal) |
 | `public/css/style.css` | Spardex Lab modern tech theme, Dark Mode, bottom invoice tabs, touch-screen polish, 80mm receipt & barcode print CSS |
 | `public/js/api.js` | Auth fetch wrapper, IQD currency formatter (`fmt`), Web Audio beep (`playBeep`), expiry badges, 80mm receipt renderer |
@@ -78,13 +95,14 @@ This file provides complete context for **Claude** (or any developer) taking ove
   - Touch POS All-in-One (`AW-POS 1563`, Core i5 7th Gen, 8GB RAM, 256GB SSD, 15" Touch, Windows 64-bit)
   - Thermal Printer: `Xprinter XP-Q260` (80mm, USB + LAN, Auto-Cutter, RJ11 Cash Drawer port)
   - Barcode Scanner: `HENEX H1000` (USB 1D + 2D + QR Code)
-- **Note on Offline Assets:** Currently `Chart.js` and `JsBarcode` are loaded from jsDelivr CDN in `public/index.html`, and `Cairo` font from Google Fonts. For 100% air-gapped offline environments, bundling `chart.umd.min.js` and `JsBarcode.all.min.js` locally into `public/vendor/` is a quick recommended improvement.
+- **Offline Assets:** Done in v2.3.0 — all scripts and fonts are served from `public/vendor/`; the app needs no internet.
+- POS layout is tuned for 1024×768 (AW-POS 15") and 1366×768: icon-only sidebar ≤1280px, compact cart footer.
 
 ---
 
 ## 6. Recommended Next Features (Roadmap)
 1. **Silent Direct Thermal Printing (`Silent Print`):** Use Electron `webContents.print({ silent: true, printBackground: true, deviceName })` + `getPrintersAsync()` in Settings so pressing `F9` prints & cuts immediately on `Xprinter 260` in < 0.5s with zero print dialog (support `80mm` & `58mm` + cash drawer kick).
-2. **Bundle `Chart.js` & `JsBarcode` locally** in `public/vendor/` so charts and barcode stickers work even on machines with zero internet access.
+2. ~~Bundle `Chart.js` & `JsBarcode` locally~~ (done in v2.3.0). ~~Multi-terminal LAN mode~~ (done in v2.3.0).
 3. **Customers & Credit/Debt Ledger (`العملاء والديون / الآجل`):** Credit sales, partial/full debt repayments, payment receipts, customer statements.
 4. **Shift Management & Cash Drawer Z-Report (`الورديات وجرد الصندوق`).**
 5. **Dual Currency (`IQD + USD`)** with daily exchange rate.

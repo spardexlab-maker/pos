@@ -235,6 +235,9 @@ document.addEventListener('DOMContentLoaded', () => {
       else localStorage.removeItem('super_pos_saved_user');
       document.getElementById('loginPassword').value = '';
       await enterApp(data.user);
+      if (data.weak_password) {
+        showAlert('⚠ تنبيه أمني: أنت تستخدم كلمة المرور الافتراضية (123456).\nغيّرها الآن من شاشة "المستخدمون" لأن البرنامج متاح لأجهزة الشبكة.');
+      }
     } catch (err) {
       showAlert(err.message);
     } finally {
