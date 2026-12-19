@@ -20,6 +20,8 @@ function getDb() {
     db = new DatabaseSync(DB_PATH);
     db.exec('PRAGMA journal_mode = WAL;');
     db.exec('PRAGMA foreign_keys = ON;');
+    db.exec('PRAGMA busy_timeout = 5000;');
+    db.exec('PRAGMA synchronous = NORMAL;');
   }
   return db;
 }
@@ -196,6 +198,14 @@ function initDatabase() {
       user_name TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
     );
+
+    CREATE TABLE IF NOT EXISTS sessions (
+      token TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      terminal_name TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      last_seen TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
   `);
 
   // Safe migrations for existing databases
@@ -204,6 +214,14 @@ function initDatabase() {
   ensureColumn(conn, 'sales', 'change_amount', 'REAL NOT NULL DEFAULT 0');
   ensureColumn(conn, 'sales', 'status', "TEXT NOT NULL DEFAULT 'مكتمل'");
   ensureColumn(conn, 'sale_items', 'returned_qty', 'REAL NOT NULL DEFAULT 0');
+  // v2.3.0 — multi-terminal (LAN) support
+  ensureColumn(conn, 'sales', 'terminal_name', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(conn, 'sales', 'client_ref', 'TEXT');
+  conn.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_sales_client_ref ON sales(client_ref) WHERE client_ref IS NOT NULL;');
+  conn.exec('CREATE INDEX IF NOT EXISTS idx_sales_created_at ON sales(created_at);');
+  conn.exec('CREATE INDEX IF NOT EXISTS idx_sale_items_sale_id ON sale_items(sale_id);');
+  conn.exec('CREATE INDEX IF NOT EXISTS idx_stock_movements_product ON stock_movements(product_id);');
+  conn.exec("DELETE FROM sessions WHERE last_seen < datetime('now', 'localtime', '-30 days');");
 
   // Default settings
   const defaultSettings = {
@@ -268,6 +286,7 @@ function getAllSettings() {
 }
 
 module.exports = {
+  BASE_DATA_ROOT,
   DB_PATH,
   BACKUPS_DIR,
   UPLOADS_DIR,
