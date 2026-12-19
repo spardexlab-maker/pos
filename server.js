@@ -1426,7 +1426,7 @@ app.delete('/api/backups/:id', requireAuth, requirePermission('settings'), (req,
   res.json({ ok: true });
 });
 
-setInterval(() => {
+function dailyBackupCheck() {
   try {
     const s = getAllSettings();
     if (s.auto_backup_enabled === 'true' && s.last_auto_backup !== todayLocalDate()) {
@@ -1435,7 +1435,9 @@ setInterval(() => {
   } catch (err) {
     console.error('Auto backup check failed:', err.message);
   }
-}, 30 * 60 * 1000).unref();
+}
+setTimeout(dailyBackupCheck, 2 * 60 * 1000).unref();
+setInterval(dailyBackupCheck, 30 * 60 * 1000).unref();
 
 let currentPort = 0;
 

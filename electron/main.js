@@ -188,7 +188,10 @@ async function boot() {
   }
 }
 
+let exitBackupDone = false;
 function runExitBackup() {
+  if (exitBackupDone) return;
+  exitBackupDone = true;
   if (serverMod && typeof serverMod.runExitBackupIfEnabled === 'function') {
     try { serverMod.runExitBackupIfEnabled(); } catch { /* ignore */ }
   }
@@ -196,7 +199,7 @@ function runExitBackup() {
 
 function restartApp() {
   runExitBackup();
-  app.relaunch();
+  if (!process.env.SPARDEX_NO_RELAUNCH) app.relaunch(); // (automated tests start the app themselves)
   app.exit(0);
 }
 
@@ -294,6 +297,9 @@ app.whenReady().then(() => {
   dialog.showErrorBox('Spardex Cashier Pro', `تعذّر تشغيل البرنامج: ${err.message}`);
   app.quit();
 });
+
+// app.quit() / Windows shutdown do not emit window-all-closed: make sure the exit backup still runs
+app.on('will-quit', () => runExitBackup());
 
 app.on('window-all-closed', () => {
   runExitBackup();
