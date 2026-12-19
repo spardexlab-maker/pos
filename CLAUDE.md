@@ -1,12 +1,12 @@
 # CLAUDE.md — Project Handoff & Engineering Guide
 
-This file provides complete context for **Claude** (or any developer) taking over **Spardex Cashier Pro** (`v2.4.0`) by **Spardex Lab LLC**.
+This file provides complete context for **Claude** (or any developer) taking over **Spardex Cashier Pro** (`v2.5.0`) by **Spardex Lab LLC**.
 
 ---
 
 ## 1. Brand & Company Identity
 - **App Name:** `Spardex Cashier Pro`
-- **Version:** `2.4.0`
+- **Version:** `2.5.0`
 - **Company:** `Spardex Lab LLC` (`شركة سباردكس لاب للحلول البرمجية`)
 - **Tagline:** `برمجيات تُبنى بعناية` / `Software, thoughtfully built.`
 - **Website:** `https://www.spardexlab.site/`
@@ -115,6 +115,12 @@ This file provides complete context for **Claude** (or any developer) taking ove
 2. ~~Bundle `Chart.js` & `JsBarcode` locally~~ (done in v2.3.0). ~~Multi-terminal LAN mode~~ (done in v2.3.0).
 3. **Customers & Credit/Debt Ledger (`العملاء والديون / الآجل`):** Credit sales, partial/full debt repayments, payment receipts, customer statements.
 5. **Dual Currency (`IQD + USD`)** with daily exchange rate.
+
+### v2.5.0 UI notes
+- No animation library: motion is short CSS only (modal/toast/view/cart-row flash) and disabled under `prefers-reduced-motion`. Keep it that way for low-end POS hardware.
+- POS cards: no placeholder image; `--hue` per category (`productHue()` in `pos.js`) drives the top colour strip. Products table/categories use `.icon-actions` / `.ia-btn` icon buttons (keep `data-*` attributes; handlers read `btn.dataset`).
+- `enhanceFileInputs()` (`app.js`) wraps every `input[type=file]` in an Arabic `.file-pick`; `openModal` refreshes the shown file name.
+- All v2.5 CSS lives in the "v2.5 UI polish" section at the end of `style.css` (later rules win).
 
 ### v2.4.0 license model
 - Key = `SPX1.<b64url(JSON {v,mid,name,terminals,exp,iat})>.<b64url(Ed25519 sig)>`, bound to the **main computer's** Machine ID (sha256 of Windows MachineGuid). Clients inherit it.

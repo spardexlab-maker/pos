@@ -271,3 +271,31 @@ document.addEventListener('DOMContentLoaded', () => {
     showLoginScreen();
   });
 });
+
+// Native file inputs show the OS language ("No file chosen"). Replace their look with an Arabic button
+// + file name, keeping the real <input> (same id, events and .files) so existing code is unaffected.
+function enhanceFileInputs(root = document) {
+  root.querySelectorAll('input[type="file"]:not([data-enhanced])').forEach((input) => {
+    input.dataset.enhanced = '1';
+    const wrap = document.createElement('label');
+    wrap.className = 'file-pick';
+    const btn = document.createElement('span');
+    btn.className = 'file-pick-btn';
+    btn.textContent = input.accept && input.accept.includes('image') ? 'اختيار صورة' : 'اختيار ملف';
+    const name = document.createElement('span');
+    name.className = 'file-pick-name';
+    name.textContent = 'لم يتم اختيار ملف';
+    input.parentNode.insertBefore(wrap, input);
+    wrap.append(input, btn, name);
+    const sync = () => {
+      const f = input.files && input.files[0];
+      name.textContent = f ? f.name : 'لم يتم اختيار ملف';
+      wrap.classList.toggle('has-file', Boolean(f));
+    };
+    input.addEventListener('change', sync);
+    input._syncFileName = sync;
+    // Code that clears the input (input.value = '') doesn't fire change: re-check on focus/click
+    wrap.addEventListener('mouseenter', sync);
+  });
+}
+document.addEventListener('DOMContentLoaded', () => enhanceFileInputs());

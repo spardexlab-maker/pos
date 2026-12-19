@@ -177,13 +177,15 @@
                 <button type="button" class="pay-btn active" data-pay="نقد">نقد</button>
                 <button type="button" class="pay-btn" data-pay="بطاقة">بطاقة</button>
               </div>
-              <div class="summary-row">
-                <span>المجموع الفرعي:</span>
-                <strong id="cartSubtotal">0</strong>
-              </div>
-              <div class="summary-row">
-                <span>الخصم الكلي:</span>
-                <input type="number" id="cartDiscountInput" min="0" step="any" value="0" />
+              <div class="summary-pair">
+                <div class="summary-row">
+                  <span>المجموع:</span>
+                  <strong id="cartSubtotal">0</strong>
+                </div>
+                <div class="summary-row">
+                  <span>الخصم:</span>
+                  <input type="number" id="cartDiscountInput" min="0" step="any" value="0" />
+                </div>
               </div>
               <div class="summary-net">
                 <span>الصافي:</span>
@@ -192,9 +194,15 @@
 
               <!-- Cash Received & Change Calculator -->
               <div id="cashChangeBox" class="cash-change-box">
-                <div class="summary-row" style="margin-bottom:4px;">
-                  <span>المبلغ المدفوع:</span>
-                  <input type="number" id="cartPaidInput" min="0" step="any" placeholder="0" style="width:110px;" />
+                <div class="paid-change-row">
+                  <label class="paid-field">
+                    <span>المدفوع</span>
+                    <input type="number" id="cartPaidInput" min="0" step="any" placeholder="0" />
+                  </label>
+                  <div class="change-display">
+                    <span>الباقي للزبون</span>
+                    <span id="cartChangeDisplay" style="color:var(--success);">0</span>
+                  </div>
                 </div>
                 <div class="quick-cash-row">
                   <button type="button" class="quick-cash-btn" data-cash="1000">1,000</button>
@@ -203,10 +211,6 @@
                   <button type="button" class="quick-cash-btn" data-cash="25000">25,000</button>
                   <button type="button" class="quick-cash-btn" data-cash="50000">50,000</button>
                   <button type="button" class="quick-cash-btn" data-cash="exact" style="color:var(--primary);">مطابق</button>
-                </div>
-                <div class="change-display">
-                  <span>الباقي للزبون:</span>
-                  <span id="cartChangeDisplay" style="color:var(--success);">0</span>
                 </div>
               </div>
 

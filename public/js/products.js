@@ -37,8 +37,8 @@ function renderManageCategories() {
       <div class="cat-manage-item ${active}" data-sel-cat="${c.id}">
         <span>${escapeHtml(c.name)}</span>
         <div class="cat-manage-actions">
-          <button class="btn btn-primary btn-sm" data-edit-cat="${c.id}" data-cat-name="${escapeHtml(c.name)}">تعديل</button>
-          <button class="btn btn-danger btn-sm" data-del-cat="${c.id}">حذف</button>
+          <button class="ia-btn primary" title="تعديل" aria-label="تعديل الفئة" data-edit-cat="${c.id}" data-cat-name="${escapeHtml(c.name)}"><svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>
+          <button class="ia-btn danger" title="حذف" aria-label="حذف الفئة" data-del-cat="${c.id}"><svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg></button>
         </div>
       </div>
     `;
@@ -120,12 +120,12 @@ function renderManageProducts(resetLimit = true) {
         <td><strong>${p.stock}</strong></td>
         <td>${expiryBadgeHtml(p.expiry_date)}</td>
         <td>
-          <div class="action-btns">
-            <button class="btn btn-dark btn-sm" data-barcode-prod="${p.id}">باركود</button>
-            <button class="btn btn-warning btn-sm" data-adjust-prod="${p.id}">تسوية</button>
-            <button class="btn btn-primary btn-sm" data-details-prod="${p.id}">تفاصيل</button>
-            <button class="btn btn-primary btn-sm" style="background:#2980b9;" data-edit-prod="${p.id}">تعديل</button>
-            <button class="btn btn-danger btn-sm" data-del-prod="${p.id}">حذف</button>
+          <div class="icon-actions">
+            <button class="ia-btn" title="طباعة باركود" aria-label="طباعة باركود" data-barcode-prod="${p.id}"><svg viewBox="0 0 24 24"><path d="M4 5v14M8 5v14M11 5v14M15 5v14M18 5v14M21 5v14"/></svg></button>
+            <button class="ia-btn warn" title="تسوية المخزون" aria-label="تسوية المخزون" data-adjust-prod="${p.id}"><svg viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg></button>
+            <button class="ia-btn" title="تفاصيل وخيارات" aria-label="تفاصيل وخيارات" data-details-prod="${p.id}"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 16v-5M12 8h.01"/></svg></button>
+            <button class="ia-btn primary" title="تعديل" aria-label="تعديل" data-edit-prod="${p.id}"><svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>
+            <button class="ia-btn danger" title="حذف" aria-label="حذف" data-del-prod="${p.id}"><svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg></button>
           </div>
         </td>
       </tr>

@@ -241,18 +241,20 @@ function renderPosProducts(resetLimit = true) {
 
   let html = visible.map((p) => {
     const imgHtml = p.image
-      ? `<img src="${escapeHtml(p.image)}" class="product-card-img" alt="${escapeHtml(p.name)}" />`
-      : `<div class="product-card-img">📦</div>`;
+      ? `<img src="${escapeHtml(p.image)}" class="product-card-img" alt="${escapeHtml(p.name)}" loading="lazy" />`
+      : '';
     const lowClass = Number(p.stock) <= Number(p.min_stock) ? 'low' : '';
     const varBadge = (p.variants && p.variants.length > 0)
       ? `<span class="badge badge-warning" style="margin-bottom:4px;">${p.variants.length} خيارات</span>` : '';
     return `
-      <div class="product-card" data-prod-id="${p.id}">
+      <div class="product-card" data-prod-id="${p.id}" style="--hue:${productHue(p)}">
         ${imgHtml}
         <div class="product-card-name">${escapeHtml(p.name)}</div>
         ${varBadge}
-        <div class="product-card-stock ${lowClass} ${Number(p.stock) <= 0 ? 'out' : ''}">${Number(p.stock) <= 0 ? 'نفد المخزون' : `مخزون: ${p.stock}`}</div>
-        <div class="product-card-price">${fmt(p.price)}</div>
+        <div class="product-card-meta">
+          <div class="product-card-price">${fmt(p.price)}</div>
+          <div class="product-card-stock ${lowClass} ${Number(p.stock) <= 0 ? 'out' : ''}" title="المخزون">${Number(p.stock) <= 0 ? 'نفد' : `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 8 12 3 3 8v8l9 5 9-5Z"/><path d="m3 8 9 5 9-5M12 13v8"/></svg>${p.stock}`}</div>
+        </div>
       </div>
     `;
   }).join('');
@@ -278,6 +280,9 @@ function renderPosProducts(resetLimit = true) {
       } else {
         addToCart(prod);
       }
+      card.classList.remove('just-added');
+      void card.offsetWidth; // restart the flash animation on repeated taps
+      card.classList.add('just-added');
     });
   });
 
@@ -325,6 +330,7 @@ function addToCart(product, variant = null) {
     });
   }
   playBeep('scan');
+  PosState.lastAddedKey = key;
   persistPosTabs();
   renderCart();
   renderPosTabsBar();
@@ -336,8 +342,10 @@ function renderCart() {
   if (tab.items.length === 0) {
     container.innerHTML = `<div class="cart-empty-state"><div style="font-size:34px;">🛒</div><div>السلة فارغة</div><div style="font-size:12px;">امسح الباركود أو اضغط على منتج لإضافته</div></div>`;
   } else {
+    const flashKey = PosState.lastAddedKey;
+    PosState.lastAddedKey = null;
     container.innerHTML = tab.items.map((item, idx) => `
-      <div class="cart-item">
+      <div class="cart-item${item.key === flashKey ? ' row-new' : ''}">
         <div class="cart-item-info">
           <div class="cart-item-name" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</div>
           <div class="cart-item-unit">${fmt(item.price)}</div>
@@ -639,3 +647,10 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 });
+
+// Each card gets a colour strip that follows its category, so categories are easy to tell apart.
+// Products without a photo no longer show a placeholder box: shorter cards, more products per screen.
+function productHue(p) {
+  const seed = Number(p.category_id) || 0;
+  return (seed * 47 + 205) % 360;
+}

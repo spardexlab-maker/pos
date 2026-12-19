@@ -149,7 +149,10 @@ function showAlert(msg) {
 }
 
 function openModal(id) {
-  document.getElementById(id)?.classList.remove('hidden');
+  const modal = document.getElementById(id);
+  modal?.classList.remove('hidden');
+  // forms are reset before opening: refresh the visible file names
+  setTimeout(() => modal?.querySelectorAll('input[type="file"]').forEach((i) => i._syncFileName && i._syncFileName()), 0);
 }
 
 function closeModal(id) {
