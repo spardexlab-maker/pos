@@ -6,7 +6,8 @@
 // Structure: category -> lines. A line groups brands that really make that kind of product, the
 // product types, their variants (flavour/fat/scent...) and sizes with a base price for a standard brand.
 // Brand tier multiplies the base price: L = local/cheap (0.85), S = standard (1.0), P = premium/imported (1.25).
-// unit: 'kg' marks products sold by weight (price is per kilogram).
+// unit: 'kg' marks loose goods: their '1 كغم' size becomes a product sold by weight at the till
+// (named 'بالكيلو', price per kilogram, CSV unit column 'كغم'); smaller sizes stay pre-packed items.
 
 const L = 0.85;
 const S = 1.0;

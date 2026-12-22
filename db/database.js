@@ -260,6 +260,9 @@ function initDatabase() {
   conn.exec('CREATE INDEX IF NOT EXISTS idx_sales_shift ON sales(shift_id);');
   conn.exec('CREATE INDEX IF NOT EXISTS idx_returns_shift ON sales_returns(shift_id);');
   conn.exec("CREATE INDEX IF NOT EXISTS idx_shifts_open ON shifts(terminal_name, status);");
+  // v2.7.0 — products sold by weight (price is per kilogram, quantity is in kg)
+  ensureColumn(conn, 'products', 'by_weight', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(conn, 'sale_items', 'unit', "TEXT NOT NULL DEFAULT ''");
 
   // Default settings
   const defaultSettings = {
@@ -277,7 +280,11 @@ function initDatabase() {
     last_auto_backup: '',
     // License / trial (v2.4.0): trial starts the first time this database is created
     trial_started: new Date().toISOString().slice(0, 10),
-    license_key: ''
+    license_key: '',
+    // Label-scale barcodes (v2.7.0): EAN-13 = prefix(2) + item code(5) + weight in grams or price(5) + check
+    scale_enabled: 'true',
+    scale_prefix: '20',
+    scale_mode: 'weight'
   };
 
   const insertSetting = conn.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');

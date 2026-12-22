@@ -128,10 +128,12 @@ function buildCombos() {
         for (const [brand, tier] of (itemBrands || line.brands)) {
           for (const variant of variants) {
             for (const size of sizes) {
+              // loose produce/nuts/dates at "1 كغم" are weighed at the till: price per kilo, sold by weight
+              const byWeight = cat.unit === 'kg' && size.label === '1 كغم';
               const name = cat.unit === 'kg'
-                ? `${item} ${variant} - ${brand} - ${size.label}`
+                ? `${item} ${variant} - ${brand} - ${byWeight ? 'بالكيلو' : size.label}`
                 : `${item} ${brand} ${variant} ${size.label}`;
-              combos.push({ name, price: size.price, tier, brand, item, carton: size.carton || 0 });
+              combos.push({ name, price: size.price, tier, brand, item, carton: size.carton || 0, byWeight });
             }
           }
         }
@@ -195,7 +197,7 @@ function generateCatalog(opts) {
           expiry = d.toISOString().slice(0, 10);
         }
       }
-      products.push({ barcode: inStoreBarcode(c.no), name: c.name, category: cat.category, price, cost, stock, minStock, expiry });
+      products.push({ barcode: inStoreBarcode(c.no), name: c.name, category: cat.category, price, cost, stock, minStock, expiry, unit: c.byWeight ? 'كغم' : '' });
     }
   });
   return { products, available };
@@ -208,9 +210,9 @@ function csvCell(v) {
 }
 
 function writeCsv(file, products) {
-  const lines = ['barcode,name,category,price,cost,stock,min_stock,expiry_date'];
+  const lines = ['barcode,name,category,price,cost,stock,min_stock,expiry_date,unit'];
   for (const p of products) {
-    lines.push([p.barcode, p.name, p.category, p.price, p.cost, p.stock, p.minStock, p.expiry].map(csvCell).join(','));
+    lines.push([p.barcode, p.name, p.category, p.price, p.cost, p.stock, p.minStock, p.expiry, p.unit].map(csvCell).join(','));
   }
   fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
   fs.writeFileSync(file, '\uFEFF' + lines.join('\r\n') + '\r\n', 'utf8'); // BOM: Excel opens Arabic correctly
@@ -227,8 +229,8 @@ function seedDatabaseAt(dataDir, products) {
   const insCat = db.prepare('INSERT OR IGNORE INTO categories (name) VALUES (?)');
   const getCat = db.prepare('SELECT id FROM categories WHERE name = ?');
   const insProd = db.prepare(`
-    INSERT OR IGNORE INTO products (barcode, name, category_id, price, cost, stock, min_stock, expiry_date)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT OR IGNORE INTO products (barcode, name, category_id, price, cost, stock, min_stock, expiry_date, by_weight)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const catIds = new Map();
   let inserted = 0;
@@ -239,7 +241,7 @@ function seedDatabaseAt(dataDir, products) {
         insCat.run(p.category);
         catIds.set(p.category, getCat.get(p.category).id);
       }
-      const info = insProd.run(p.barcode, p.name, catIds.get(p.category), p.price, p.cost, p.stock, p.minStock, p.expiry);
+      const info = insProd.run(p.barcode, p.name, catIds.get(p.category), p.price, p.cost, p.stock, p.minStock, p.expiry, p.unit ? 1 : 0);
       if (info.changes > 0) inserted++;
     }
     db.exec('COMMIT');

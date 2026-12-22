@@ -10,6 +10,9 @@ async function loadSettingsView() {
     document.getElementById('setExpiryAlertDays').value = s.expiry_alert_days || '30';
     document.getElementById('setHideDecimals').checked = s.hide_decimals === 'true';
     document.getElementById('setEnableSound').checked = s.enable_sound !== 'false';
+    document.getElementById('setScaleEnabled').checked = s.scale_enabled !== 'false';
+    document.getElementById('setScalePrefix').value = s.scale_prefix || '20';
+    document.getElementById('setScaleMode').value = s.scale_mode === 'price' ? 'price' : 'weight';
 
     const img = document.getElementById('settingsLogoPreview');
     const fallback = document.getElementById('settingsLogoFallback');
@@ -185,6 +188,9 @@ document.addEventListener('DOMContentLoaded', () => {
     fd.append('expiry_alert_days', document.getElementById('setExpiryAlertDays').value || '30');
     fd.append('hide_decimals', document.getElementById('setHideDecimals').checked ? 'true' : 'false');
     fd.append('enable_sound', document.getElementById('setEnableSound').checked ? 'true' : 'false');
+    fd.append('scale_enabled', document.getElementById('setScaleEnabled').checked ? 'true' : 'false');
+    fd.append('scale_prefix', document.getElementById('setScalePrefix').value.trim() || '20');
+    fd.append('scale_mode', document.getElementById('setScaleMode').value);
     const logoFile = document.getElementById('settingsLogoInput').files[0];
     if (logoFile) fd.append('store_logo', logoFile);
 

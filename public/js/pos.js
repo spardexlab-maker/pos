@@ -177,8 +177,8 @@ function renderPosTabsBar() {
 
   let html = PosState.tabs.map((tab) => {
     const isActive = tab.id === PosState.activeTabId;
-    const itemCount = tab.items.reduce((s, it) => s + it.quantity, 0);
-    const total = Math.max(0, tab.items.reduce((s, it) => s + it.price * it.quantity, 0) - Number(tab.discount || 0));
+    const itemCount = tab.items.reduce((s, it) => s + (it.byWeight ? 1 : it.quantity), 0);
+    const total = Math.max(0, tab.items.reduce((s, it) => s + cartLineTotal(it), 0) - Number(tab.discount || 0));
     const hasItemsClass = itemCount > 0 ? 'has-items' : '';
     const metaText = itemCount > 0 ? `${itemCount} صنف • ${fmt(total)}` : 'فارغة';
     const closeBtn = PosState.tabs.length > 1 || itemCount > 0
@@ -275,8 +275,8 @@ function drawPosProducts() {
         <div class="product-card-name">${escapeHtml(p.name)}</div>
         ${varBadge}
         <div class="product-card-meta">
-          <div class="product-card-price">${fmt(p.price)}</div>
-          <div class="product-card-stock ${lowClass} ${Number(p.stock) <= 0 ? 'out' : ''}" title="المخزون">${Number(p.stock) <= 0 ? 'نفد' : `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 8 12 3 3 8v8l9 5 9-5Z"/><path d="m3 8 9 5 9-5M12 13v8"/></svg>${p.stock}`}</div>
+          <div class="product-card-price">${fmt(p.price)}${Number(p.by_weight) ? '<span class="per-kg">/كغم</span>' : ''}</div>
+          <div class="product-card-stock ${lowClass} ${Number(p.stock) <= 0 ? 'out' : ''}" title="المخزون">${Number(p.stock) <= 0 ? 'نفد' : `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 8 12 3 3 8v8l9 5 9-5Z"/><path d="m3 8 9 5 9-5M12 13v8"/></svg>${fmtQty(p.stock)}`}</div>
         </div>
       </div>
     `;
@@ -347,12 +347,19 @@ function openVariantPicker(product) {
   openModal('variantPickerModal');
 }
 
-function addToCart(product, variant = null) {
+const roundKg = (q) => Math.round(q * 10000) / 10000; // same precision as roundQty in server.js
+function cartLineTotal(it) { return roundMoney(it.price * it.quantity); }
+
+// qty: kilograms for a product sold by weight (asked in the weight window when not given)
+function addToCart(product, variant = null, qty = null) {
+  const byWeight = !variant && Number(product.by_weight) === 1;
+  if (byWeight && !(qty > 0)) { openWeightModal(product); return; }
   const tab = getActiveTab();
   const key = variant ? `${product.id}-${variant.id}` : `${product.id}`;
   const existing = tab.items.find((c) => c.key === key);
+  const add = byWeight ? roundKg(qty) : (qty > 0 ? qty : 1);
   if (existing) {
-    existing.quantity += 1;
+    existing.quantity = roundKg(existing.quantity + add);
   } else {
     tab.items.push({
       key,
@@ -360,7 +367,8 @@ function addToCart(product, variant = null) {
       variant_id: variant ? variant.id : null,
       name: variant ? `${product.name} (${variant.name})` : product.name,
       price: variant ? Number(variant.price) : Number(product.price),
-      quantity: 1
+      quantity: add,
+      byWeight
     });
   }
   playBeep('scan');
@@ -368,6 +376,52 @@ function addToCart(product, variant = null) {
   persistPosTabs();
   renderCart();
   renderPosTabsBar();
+}
+
+// ---------- weight window (products sold by the kilo) ----------
+let weightProduct = null;
+function openWeightModal(product) {
+  weightProduct = product;
+  document.getElementById('weightModalTitle').textContent = product.name;
+  document.getElementById('weightKgPrice').textContent = fmt(product.price);
+  document.getElementById('weightKgInput').value = '';
+  document.getElementById('weightAmountInput').value = '';
+  document.getElementById('weightTotal').textContent = fmt(0);
+  openModal('weightModal');
+  setTimeout(() => document.getElementById('weightKgInput').focus(), 50);
+}
+
+function confirmWeight(kg) {
+  if (!weightProduct) return;
+  kg = roundKg(Number(kg));
+  if (!(kg > 0)) { showToast('اكتب الوزن أو المبلغ', 'error'); return; }
+  const p = weightProduct;
+  closeModal('weightModal');
+  weightProduct = null;
+  addToCart(p, null, kg);
+  document.getElementById('posSearchInput')?.focus();
+}
+
+function initWeightModal() {
+  const kgIn = document.getElementById('weightKgInput');
+  const amtIn = document.getElementById('weightAmountInput');
+  const totalEl = document.getElementById('weightTotal');
+  const price = () => Number(weightProduct?.price) || 0;
+  kgIn.addEventListener('input', () => {
+    amtIn.value = '';
+    totalEl.textContent = fmt(roundMoney(price() * (Number(kgIn.value) || 0)));
+  });
+  amtIn.addEventListener('input', () => {
+    // "give me 1000 dinars of it": weight = amount / price per kilo
+    const kg = price() > 0 ? roundKg((Number(amtIn.value) || 0) / price()) : 0;
+    kgIn.value = kg || '';
+    totalEl.textContent = fmt(roundMoney(price() * kg));
+  });
+  document.querySelectorAll('#weightModal [data-w]').forEach((b) => b.addEventListener('click', () => confirmWeight(b.dataset.w)));
+  document.getElementById('weightConfirmBtn').addEventListener('click', () => confirmWeight(kgIn.value));
+  [kgIn, amtIn].forEach((inp) => inp.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); confirmWeight(kgIn.value); }
+  }));
 }
 
 function renderCart() {
@@ -382,14 +436,15 @@ function renderCart() {
       <div class="cart-item${item.key === flashKey ? ' row-new' : ''}">
         <div class="cart-item-info">
           <div class="cart-item-name" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</div>
-          <div class="cart-item-unit">${fmt(item.price)}</div>
+          <div class="cart-item-unit">${fmt(item.price)}${item.byWeight ? ' / كغم' : ''}</div>
         </div>
-        <div class="cart-qty-ctrl">
+        <div class="cart-qty-ctrl${item.byWeight ? ' is-weight' : ''}">
           <button class="qty-btn" data-act="inc" data-idx="${idx}">+</button>
-          <input class="cart-qty-input" type="number" min="0" step="any" inputmode="decimal" data-qty-idx="${idx}" value="${item.quantity}" title="اكتب الكمية" />
+          <input class="cart-qty-input" type="number" min="0" step="any" inputmode="decimal" data-qty-idx="${idx}" value="${item.quantity}" title="${item.byWeight ? 'الوزن بالكيلو' : 'اكتب الكمية'}" />
           <button class="qty-btn" data-act="dec" data-idx="${idx}">-</button>
+          ${item.byWeight ? '<span class="qty-unit">كغم</span>' : ''}
         </div>
-        <div class="cart-item-total">${fmt(item.price * item.quantity, false)}</div>
+        <div class="cart-item-total">${fmt(cartLineTotal(item), false)}</div>
         <button class="cart-remove-btn" data-act="rem" data-idx="${idx}">&times;</button>
       </div>
     `).join('');
@@ -398,9 +453,10 @@ function renderCart() {
       btn.addEventListener('click', () => {
         const idx = Number(btn.dataset.idx);
         const act = btn.dataset.act;
-        if (act === 'inc') tab.items[idx].quantity += 1;
+        const step = tab.items[idx]?.byWeight ? 0.25 : 1; // weighed items move by a quarter kilo
+        if (act === 'inc') tab.items[idx].quantity = roundKg(tab.items[idx].quantity + step);
         else if (act === 'dec') {
-          tab.items[idx].quantity -= 1;
+          tab.items[idx].quantity = roundKg(tab.items[idx].quantity - step);
           if (tab.items[idx].quantity <= 0) tab.items.splice(idx, 1);
         } else if (act === 'rem') {
           tab.items.splice(idx, 1);
@@ -417,7 +473,7 @@ function renderCart() {
         const idx = Number(inp.dataset.qtyIdx);
         const q = Number(inp.value);
         if (!Number.isFinite(q) || q <= 0) tab.items.splice(idx, 1);
-        else tab.items[idx].quantity = Math.round(q * 1000) / 1000;
+        else tab.items[idx].quantity = roundKg(q);
         persistPosTabs();
         renderCart();
         renderPosTabsBar();
@@ -433,7 +489,7 @@ function renderCart() {
 
 function getCartNetTotal() {
   const tab = getActiveTab();
-  const subtotal = tab.items.reduce((sum, it) => sum + it.price * it.quantity, 0);
+  const subtotal = tab.items.reduce((sum, it) => sum + cartLineTotal(it), 0);
   const discount = Math.max(0, Math.min(subtotal, Number(document.getElementById('cartDiscountInput').value) || 0));
   return { subtotal, discount, net: Math.max(0, subtotal - discount) };
 }
@@ -459,8 +515,9 @@ function updateCartTotals() {
 
 // Find a product (or variant) by exact barcode and add it to the cart.
 // Resolves true (added), false (barcode not in the catalog) or null (could not reach the main computer).
-function addFoundProduct(p, variant) {
-  if (variant) addToCart(p, variant);
+function addFoundProduct(p, variant, quantity) {
+  if (quantity > 0 && !variant) addToCart(p, null, quantity); // weight/price read from a scale label
+  else if (variant) addToCart(p, variant);
   else if (p.variants && p.variants.length > 0) openVariantPicker(p);
   else addToCart(p);
 }
@@ -475,7 +532,7 @@ async function addByBarcode(code) {
   }
   try {
     const r = await apiRequest(`/api/products/lookup?barcode=${encodeURIComponent(code)}`);
-    addFoundProduct(r.product, r.variant);
+    addFoundProduct(r.product, r.variant, r.quantity);
     return true;
   } catch (err) {
     if (err.status === 404) return false;
@@ -487,6 +544,7 @@ async function addByBarcode(code) {
 
 document.addEventListener('DOMContentLoaded', () => {
   initPosTabs();
+  initWeightModal();
 
   const searchInput = document.getElementById('posSearchInput');
   let searchTimer = null;

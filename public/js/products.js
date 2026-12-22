@@ -140,9 +140,9 @@ function drawManageProducts() {
         <td>${imgHtml}</td>
         <td><code>${escapeHtml(p.barcode)}</code></td>
         <td><strong>${escapeHtml(p.name)}</strong></td>
-        <td>${fmt(p.price)}</td>
+        <td>${fmt(p.price)}${Number(p.by_weight) ? '<div class="per-kg-tag">بالكيلو</div>' : ''}</td>
         <td>${fmt(p.cost)}</td>
-        <td><strong>${p.stock}</strong></td>
+        <td><strong>${fmtQty(p.stock, Number(p.by_weight) === 1)}</strong></td>
         <td>${expiryBadgeHtml(p.expiry_date)}</td>
         <td>
           <div class="icon-actions">
@@ -247,7 +247,7 @@ function renderBarcodeSheet() {
         <div style="font-size:11px; font-weight:700; color:#475569;">${escapeHtml(storeName)}</div>
         <div style="font-size:13px; font-weight:800; margin:2px 0;">${escapeHtml(p.name)}</div>
         <svg class="barcode-svg" id="bc-svg-${i}"></svg>
-        <div style="font-size:14px; font-weight:800; margin-top:2px;">${fmt(p.price)}</div>
+        <div style="font-size:14px; font-weight:800; margin-top:2px;">${fmt(p.price)}${Number(p.by_weight) ? ' / كغم' : ''}</div>
       </div>
     `;
   }
@@ -298,6 +298,7 @@ function openProductFormModal(product = null) {
   document.getElementById('prodStockInput').value = product ? product.stock : '';
   document.getElementById('prodMinStockInput').value = product ? product.min_stock : 5;
   document.getElementById('prodExpiryInput').value = product?.expiry_date || '';
+  document.getElementById('prodByWeightInput').checked = Number(product?.by_weight) === 1;
   populateProductDropdowns(product?.category_id || '', product?.supplier_id || '');
 
   const preview = document.getElementById('prodImgPreview');
@@ -486,6 +487,7 @@ document.addEventListener('DOMContentLoaded', () => {
     fd.append('stock', document.getElementById('prodStockInput').value || '0');
     fd.append('min_stock', document.getElementById('prodMinStockInput').value || '5');
     fd.append('expiry_date', document.getElementById('prodExpiryInput').value || '');
+    fd.append('by_weight', document.getElementById('prodByWeightInput').checked ? '1' : '0');
     const imgFile = document.getElementById('prodImageInput').files[0];
     if (imgFile) fd.append('image', imgFile);
 

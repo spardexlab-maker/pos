@@ -426,9 +426,10 @@ app.delete('/api/suppliers/:id', requireAuth, requirePermission('products'), (re
 // ==================== PRODUCTS ====================
 app.get('/api/products/template-csv', requireAuth, (_req, res) => {
   const lines = [
-    'barcode,name,category,price,cost,stock,min_stock,expiry_date',
-    '100001,بيبسي 330مل,مشروبات,1000,750,50,10,2027-06-30',
-    '100002,برجر دجاج,وجبات,5000,3000,30,5,'
+    'barcode,name,category,price,cost,stock,min_stock,expiry_date,unit',
+    '100001,بيبسي 330مل,مشروبات,1000,750,50,10,2027-06-30,',
+    '100002,برجر دجاج,وجبات,5000,3000,30,5,,',
+    '101,برتقال (بالكيلو),خضار وفواكه,2000,1500,40.5,5,,كغم'
   ];
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', 'attachment; filename="products_template.csv"');
@@ -470,11 +471,11 @@ app.post('/api/products/import-csv', requireAuth, requirePermission('products'),
   const insCat = db.prepare('INSERT INTO categories (name) VALUES (?)');
   const getProd = db.prepare('SELECT * FROM products WHERE barcode = ?');
   const insProd = db.prepare(`
-    INSERT INTO products (barcode, name, category_id, price, cost, stock, min_stock, expiry_date)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO products (barcode, name, category_id, price, cost, stock, min_stock, expiry_date, by_weight)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const updProd = db.prepare(`
-    UPDATE products SET name = ?, category_id = ?, price = ?, cost = ?, stock = ?, min_stock = ?, expiry_date = ?
+    UPDATE products SET name = ?, category_id = ?, price = ?, cost = ?, stock = ?, min_stock = ?, expiry_date = ?, by_weight = ?
     WHERE id = ?
   `);
   const insMove = db.prepare(`
@@ -494,6 +495,9 @@ app.post('/api/products/import-csv', requireAuth, requirePermission('products'),
       const stock = Number(cols[5]) || 0;
       const minStock = cols[6] !== undefined && cols[6] !== '' ? Number(cols[6]) : 5;
       const expiryDate = cols[7] || '';
+      // optional 9th column "unit": كغم / kg = sold by weight (older 8-column files keep the current value)
+      const unitCol = cols[8] !== undefined ? String(cols[8]).trim().toLowerCase() : null;
+      const byWeightCol = unitCol === null ? null : (['كغم', 'كيلو', 'kg', 'كغ'].includes(unitCol) ? 1 : 0);
 
       if (!barcode || !name) {
         errors.push(`سطر ${i + 1}: الباركود أو الاسم مفقود`);
@@ -509,10 +513,10 @@ app.post('/api/products/import-csv', requireAuth, requirePermission('products'),
 
       const existing = getProd.get(barcode);
       if (existing) {
-        updProd.run(name, catId ?? existing.category_id, price, cost, stock, minStock, expiryDate, existing.id);
+        updProd.run(name, catId ?? existing.category_id, price, cost, stock, minStock, expiryDate, byWeightCol ?? Number(existing.by_weight || 0), existing.id);
         updated++;
       } else {
-        const info = insProd.run(barcode, name, catId, price, cost, stock, minStock, expiryDate);
+        const info = insProd.run(barcode, name, catId, price, cost, stock, minStock, expiryDate, byWeightCol ?? 0);
         if (stock !== 0) {
           insMove.run(info.lastInsertRowid, stock, stock, req.user.id, req.user.full_name);
         }
@@ -529,6 +533,26 @@ app.post('/api/products/import-csv', requireAuth, requirePermission('products'),
 });
 
 // Variants for a set of product ids only (a full catalog can hold 100k+ products)
+// Money is rounded to whole units when the store hides decimals (IQD), else to 2 decimals.
+// Needed for weighed items: 0.125 kg × 1,250 = 156.25 must be charged (and paid) as 156.
+function roundMoney(x, settings) {
+  const hide = String((settings || getAllSettings()).hide_decimals) !== 'false';
+  return hide ? Math.round(x) : Math.round(x * 100) / 100;
+}
+// 4 decimals: "1000 dinars of nuts at 15,750/kg" = 0.0635 kg charges exactly 1000
+const roundQty = (q) => Math.round(q * 10000) / 10000;
+
+// Label-scale barcode: <prefix 2><item code 5><weight in grams | price 5><check 1>
+function parseScaleBarcode(code, settings) {
+  if (String(settings.scale_enabled) === 'false') return null;
+  const prefix = String(settings.scale_prefix || '20').trim();
+  if (!/^\d{13}$/.test(code) || !prefix || !code.startsWith(prefix)) return null;
+  const item = code.slice(prefix.length, 7);
+  const value = Number(code.slice(7, 12));
+  if (!item || !value) return null;
+  return { item, value, mode: settings.scale_mode === 'price' ? 'price' : 'weight' };
+}
+
 function attachVariants(db, products) {
   if (products.length === 0) return products;
   const ids = products.map((p) => p.id);
@@ -556,9 +580,23 @@ app.get('/api/products/lookup', requireAuth, (req, res) => {
     variant = db.prepare('SELECT * FROM product_variants WHERE barcode = ? AND barcode <> \'\' LIMIT 1').get(code) || null;
     if (variant) product = db.prepare('SELECT p.*, c.name AS category_name FROM products p LEFT JOIN categories c ON p.category_id = c.id WHERE p.id = ?').get(variant.product_id);
   }
+  let quantity = null;
+  if (!product) {
+    // printed by a label scale: find the product by its scale item code (stored as its barcode)
+    const sc = parseScaleBarcode(code, getAllSettings());
+    if (sc) {
+      const plain = String(Number(sc.item));
+      product = db.prepare('SELECT p.*, c.name AS category_name FROM products p LEFT JOIN categories c ON p.category_id = c.id WHERE p.barcode IN (?, ?) ORDER BY p.by_weight DESC LIMIT 1').get(sc.item, plain);
+      if (product) {
+        if (sc.mode === 'weight') quantity = roundQty(sc.value / 1000);
+        else quantity = Number(product.price) > 0 ? roundQty(sc.value / Number(product.price)) : null;
+        if (!quantity) product = null;
+      }
+    }
+  }
   if (!product) return res.status(404).json({ error: `الباركود ${code} غير موجود في المنتجات` });
   attachVariants(db, [product]);
-  res.json({ product, variant });
+  res.json({ product, variant, quantity });
 });
 
 app.get('/api/products', requireAuth, (req, res) => {
@@ -628,7 +666,7 @@ app.get('/api/products', requireAuth, (req, res) => {
 
 app.post('/api/products', requireAuth, requirePermission('products'), upload.single('image'), (req, res) => {
   const db = getDb();
-  const { barcode, name, category_id, supplier_id, price, cost, stock, min_stock, expiry_date } = req.body || {};
+  const { barcode, name, category_id, supplier_id, price, cost, stock, min_stock, expiry_date, by_weight } = req.body || {};
   if (!barcode || !name) {
     return res.status(400).json({ error: 'الباركود واسم المنتج مطلوبان' });
   }
@@ -640,8 +678,8 @@ app.post('/api/products', requireAuth, requirePermission('products'), upload.sin
 
   try {
     const info = db.prepare(`
-      INSERT INTO products (barcode, name, category_id, supplier_id, price, cost, stock, min_stock, expiry_date, image)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO products (barcode, name, category_id, supplier_id, price, cost, stock, min_stock, expiry_date, image, by_weight)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       String(barcode).trim(),
       String(name).trim(),
@@ -649,7 +687,8 @@ app.post('/api/products', requireAuth, requirePermission('products'), upload.sin
       supplier_id ? Number(supplier_id) : null,
       numPrice, numCost, numStock, numMinStock,
       String(expiry_date || '').trim(),
-      imagePath
+      imagePath,
+      String(by_weight) === 'true' || String(by_weight) === '1' ? 1 : 0
     );
     const productId = info.lastInsertRowid;
 
@@ -672,14 +711,15 @@ app.put('/api/products/:id', requireAuth, requirePermission('products'), upload.
   const existing = db.prepare('SELECT * FROM products WHERE id = ?').get(req.params.id);
   if (!existing) return res.status(404).json({ error: 'المنتج غير موجود' });
 
-  const { barcode, name, category_id, supplier_id, price, cost, stock, min_stock, expiry_date } = req.body || {};
+  const { barcode, name, category_id, supplier_id, price, cost, stock, min_stock, expiry_date, by_weight } = req.body || {};
   const imagePath = req.file ? `/uploads/${req.file.filename}` : existing.image;
+  const byWeight = by_weight === undefined ? Number(existing.by_weight || 0) : (String(by_weight) === 'true' || String(by_weight) === '1' ? 1 : 0);
   const newStock = stock !== undefined && stock !== '' ? Number(stock) : existing.stock;
 
   try {
     db.prepare(`
       UPDATE products
-      SET barcode = ?, name = ?, category_id = ?, supplier_id = ?, price = ?, cost = ?, stock = ?, min_stock = ?, expiry_date = ?, image = ?
+      SET barcode = ?, name = ?, category_id = ?, supplier_id = ?, price = ?, cost = ?, stock = ?, min_stock = ?, expiry_date = ?, image = ?, by_weight = ?
       WHERE id = ?
     `).run(
       String(barcode || existing.barcode).trim(),
@@ -692,6 +732,7 @@ app.put('/api/products/:id', requireAuth, requirePermission('products'), upload.
       Number(min_stock ?? existing.min_stock),
       expiry_date !== undefined ? String(expiry_date).trim() : (existing.expiry_date || ''),
       imagePath,
+      byWeight,
       existing.id
     );
 
@@ -800,9 +841,10 @@ app.post('/api/sales', requireAuth, requirePermission('pos'), (req, res) => {
   let subtotal = 0;
   let totalCost = 0;
   const preparedItems = [];
+  const moneySettings = getAllSettings();
 
   for (const item of items) {
-    const qty = Number(item.quantity) || 0;
+    const qty = roundQty(Number(item.quantity) || 0);
     if (qty <= 0) continue;
     const prod = db.prepare(`
       SELECT p.*, c.name AS category_name
@@ -827,9 +869,9 @@ app.post('/api/sales', requireAuth, requirePermission('pos'), (req, res) => {
       }
     }
 
-    const lineTotal = unitPrice * qty;
+    const lineTotal = roundMoney(unitPrice * qty, moneySettings);
     subtotal += lineTotal;
-    totalCost += unitCost * qty;
+    totalCost += Math.round(unitCost * qty * 100) / 100;
 
     preparedItems.push({
       product_id: prod.id,
@@ -839,6 +881,7 @@ app.post('/api/sales', requireAuth, requirePermission('pos'), (req, res) => {
       category_id: prod.category_id,
       category_name: prod.category_name || 'غير مصنف',
       quantity: qty,
+      unit: Number(prod.by_weight) ? 'كغم' : '',
       unit_price: unitPrice,
       unit_cost: unitCost,
       line_total: lineTotal
@@ -875,8 +918,8 @@ app.post('/api/sales', requireAuth, requirePermission('pos'), (req, res) => {
 
     const saleId = saleInfo.lastInsertRowid;
     const insertItem = db.prepare(`
-      INSERT INTO sale_items (sale_id, product_id, variant_id, product_name, barcode, category_id, category_name, quantity, returned_qty, unit_price, unit_cost, line_total)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+      INSERT INTO sale_items (sale_id, product_id, variant_id, product_name, barcode, category_id, category_name, quantity, unit, returned_qty, unit_price, unit_cost, line_total)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
     `);
     const updateProdStock = db.prepare('UPDATE products SET stock = MAX(0, stock - ?) WHERE id = ?');
     const updateVarStock = db.prepare('UPDATE product_variants SET stock = MAX(0, stock - ?) WHERE id = ?');
@@ -888,7 +931,7 @@ app.post('/api/sales', requireAuth, requirePermission('pos'), (req, res) => {
     for (const it of preparedItems) {
       insertItem.run(
         saleId, it.product_id, it.variant_id, it.product_name, it.barcode,
-        it.category_id, it.category_name, it.quantity, it.unit_price, it.unit_cost, it.line_total
+        it.category_id, it.category_name, it.quantity, it.unit, it.unit_price, it.unit_cost, it.line_total
       );
       if (it.variant_id) updateVarStock.run(it.quantity, it.variant_id);
       updateProdStock.run(it.quantity, it.product_id);
@@ -950,17 +993,20 @@ app.post('/api/sales/:id/return', requireAuth, requirePermission('reports'), (re
   db.exec('BEGIN IMMEDIATE');
   try {
     for (const reqItem of items) {
-      const retQty = Number(reqItem.return_qty) || 0;
+      const retQty = roundQty(Number(reqItem.return_qty) || 0);
       if (retQty <= 0) continue;
 
       const si = db.prepare('SELECT * FROM sale_items WHERE id = ? AND sale_id = ?').get(reqItem.sale_item_id, sale.id);
       if (!si) continue;
 
-      const remaining = Number(si.quantity) - Number(si.returned_qty || 0);
+      const remaining = roundQty(Number(si.quantity) - Number(si.returned_qty || 0));
       const actualRet = Math.min(retQty, remaining);
       if (actualRet <= 0) continue;
 
-      const refundPart = actualRet * Number(si.unit_price);
+      // returning everything left of a line refunds exactly what was charged for it
+      const refundPart = actualRet === remaining
+        ? Math.max(0, roundMoney(Number(si.line_total) - roundMoney(Number(si.returned_qty || 0) * Number(si.unit_price))))
+        : roundMoney(actualRet * Number(si.unit_price));
       const costPart = actualRet * Number(si.unit_cost || 0);
       totalRefund += refundPart;
       totalReturnedCost += costPart;
@@ -1503,7 +1549,8 @@ app.post('/api/settings/general', requireAuth, requirePermission('settings'), up
   const db = getDb();
   const {
     store_name, store_phone, store_address, receipt_footer,
-    currency_symbol, hide_decimals, enable_sound, expiry_alert_days
+    currency_symbol, hide_decimals, enable_sound, expiry_alert_days,
+    scale_enabled, scale_prefix, scale_mode
   } = req.body || {};
   const upsert = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
 
@@ -1515,6 +1562,9 @@ app.post('/api/settings/general', requireAuth, requirePermission('settings'), up
   if (hide_decimals !== undefined) upsert.run('hide_decimals', String(hide_decimals) === 'true' ? 'true' : 'false');
   if (enable_sound !== undefined) upsert.run('enable_sound', String(enable_sound) === 'true' ? 'true' : 'false');
   if (expiry_alert_days !== undefined) upsert.run('expiry_alert_days', String(Number(expiry_alert_days) || 30));
+  if (scale_enabled !== undefined) upsert.run('scale_enabled', String(scale_enabled) === 'false' ? 'false' : 'true');
+  if (scale_prefix !== undefined) upsert.run('scale_prefix', String(scale_prefix).replace(/\D/g, '').slice(0, 2) || '20');
+  if (scale_mode !== undefined) upsert.run('scale_mode', scale_mode === 'price' ? 'price' : 'weight');
   if (req.file) upsert.run('store_logo', `/uploads/${req.file.filename}`);
 
   logActivity(req.user.id, req.user.full_name, 'UPDATE_SETTINGS', 'Updated general store settings');

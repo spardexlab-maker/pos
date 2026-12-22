@@ -1,12 +1,12 @@
 # CLAUDE.md — Project Handoff & Engineering Guide
 
-This file provides complete context for **Claude** (or any developer) taking over **Spardex Cashier Pro** (`v2.6.0`) by **Spardex Lab LLC**.
+This file provides complete context for **Claude** (or any developer) taking over **Spardex Cashier Pro** (`v2.7.0`) by **Spardex Lab LLC**.
 
 ---
 
 ## 1. Brand & Company Identity
 - **App Name:** `Spardex Cashier Pro`
-- **Version:** `2.6.0`
+- **Version:** `2.7.0`
 - **Company:** `Spardex Lab LLC` (`شركة سباردكس لاب للحلول البرمجية`)
 - **Tagline:** `برمجيات تُبنى بعناية` / `Software, thoughtfully built.`
 - **Website:** `https://www.spardexlab.site/`
@@ -60,6 +60,7 @@ This file provides complete context for **Claude** (or any developer) taking ove
   15. `sessions` (v2.3.0 — persisted login tokens with `terminal_name`, pruned after 30 days idle)
   16. `shifts` (v2.4.0 — one open shift per `terminal_name`; opening/expected/counted cash, difference, frozen `summary_json` on close, status `مفتوحة`/`مغلقة`)
   17. `cash_movements` (v2.4.0 — `إيداع`/`سحب` per shift)
+- v2.7.0 columns: `products.by_weight` (0/1, price per kg, stock/qty in kg), `sale_items.unit` (`'كغم'` for weighed lines, else `''`); settings `scale_enabled`, `scale_prefix` (default `20`), `scale_mode` (`weight`|`price`).
 - v2.4.0 columns: `sales.shift_id`, `sales_returns.shift_id`; settings `trial_started`, `license_key`.
 - v2.3.0 columns: `sales.terminal_name`, `sales.client_ref` (unique partial index). Indexes on `sales(created_at)`, `sale_items(sale_id)`, `stock_movements(product_id)`.
 
@@ -116,6 +117,13 @@ This file provides complete context for **Claude** (or any developer) taking ove
 2. ~~Bundle `Chart.js` & `JsBarcode` locally~~ (done in v2.3.0). ~~Multi-terminal LAN mode~~ (done in v2.3.0).
 3. **Customers & Credit/Debt Ledger (`العملاء والديون / الآجل`):** Credit sales, partial/full debt repayments, payment receipts, customer statements.
 5. **Dual Currency (`IQD + USD`)** with daily exchange rate.
+
+### v2.7.0 sold-by-weight notes
+- Quantities are decimals (kg) with 4-decimal precision: `roundQty` (server.js) and `roundKg` (pos.js) must stay in step. Line totals use `roundMoney` (whole units when `hide_decimals`, else 2 decimals) on both sides (`roundMoney` in server.js and api.js), so a cash payment equal to the shown total is never refused.
+- POS: `addToCart(product, variant, qty)` opens `#weightModal` for `by_weight` products when no qty is given; weighed cart lines carry `byWeight`, +/− step 0.25 kg. Display quantities with `fmtQty(q, byWeight)` (api.js).
+- Scale labels: `GET /api/products/lookup` parses `<prefix 2><item 5><grams|price 5><check>` after the exact-barcode match fails; the item code matches a product barcode (`00101` or `101`). Returns `{product, variant, quantity}`.
+- Returns: returning the whole remaining quantity of a line refunds `line_total` minus what was already refunded, so rounding never drifts.
+- CSV import/template: optional 9th column `unit` (`كغم`/`kg` → by weight). An 8-column file keeps each product's current `by_weight`.
 
 ### v2.6.0 large-catalog notes
 - Never load the full product list in the UI. POS and products screens use `GET /api/products?paged=1&limit&offset&category_id&search` → `{items,total,offset,limit}` (exact barcode first, then name prefix). Barcode scan/Enter falls back to `GET /api/products/lookup?barcode=` (product or variant). The non-paged `GET /api/products` still exists for compatibility.

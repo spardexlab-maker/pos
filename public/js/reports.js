@@ -72,13 +72,13 @@ async function fetchAndRenderReports() {
     const topBody = document.getElementById('topProductsBody');
     const topSlice = data.byProduct.slice(0, 6);
     topBody.innerHTML = topSlice.length
-      ? topSlice.map((r) => `<tr><td>${escapeHtml(r.product_name)}</td><td>${r.quantity}</td><td>${fmt(r.revenue)}</td></tr>`).join('')
+      ? topSlice.map((r) => `<tr><td>${escapeHtml(r.product_name)}</td><td>${fmtQty(r.quantity)}</td><td>${fmt(r.revenue)}</td></tr>`).join('')
       : `<tr><td colspan="3" style="color:var(--muted);">لا توجد مبيعات</td></tr>`;
 
     renderReportCharts(data.dailySales, data.byCategory);
 
     document.getElementById('repProductsBody').innerHTML = data.byProduct.length
-      ? data.byProduct.map((r) => `<tr><td>${escapeHtml(r.barcode)}</td><td>${escapeHtml(r.product_name)}</td><td>${r.quantity}</td><td>${fmt(r.revenue)}</td></tr>`).join('')
+      ? data.byProduct.map((r) => `<tr><td>${escapeHtml(r.barcode)}</td><td>${escapeHtml(r.product_name)}</td><td>${fmtQty(r.quantity)}</td><td>${fmt(r.revenue)}</td></tr>`).join('')
       : `<tr><td colspan="4" style="color:var(--muted);">لا توجد بيانات</td></tr>`;
 
     document.getElementById('repCategoriesBody').innerHTML = data.byCategory.length
@@ -188,7 +188,7 @@ async function openInvoiceDetails(saleId) {
     const rowsHtml = items.map((it) => `
       <tr>
         <td>${escapeHtml(it.product_name)}</td>
-        <td>×${it.quantity}${Number(it.returned_qty) > 0 ? ` <span class="badge badge-danger">مرتجع ${it.returned_qty}</span>` : ''}</td>
+        <td>×${fmtQty(it.quantity, !!it.unit)}${Number(it.returned_qty) > 0 ? ` <span class="badge badge-danger">مرتجع ${fmtQty(it.returned_qty, !!it.unit)}</span>` : ''}</td>
         <td>${fmt(it.line_total)}</td>
       </tr>
     `).join('');
@@ -239,12 +239,12 @@ function openSalesReturnModal(sale, items) {
           <thead><tr><th>الصنف</th><th>المتبقي للإرجاع</th><th>كمية المرتجع</th></tr></thead>
           <tbody>
             ${returnable.map((it) => {
-              const rem = Number(it.quantity) - Number(it.returned_qty || 0);
+              const rem = Math.round((Number(it.quantity) - Number(it.returned_qty || 0)) * 10000) / 10000;
               return `
                 <tr>
                   <td>${escapeHtml(it.product_name)}</td>
-                  <td>${rem}</td>
-                  <td><input type="number" class="form-control ret-qty-input" data-si-id="${it.id}" min="0" max="${rem}" value="0" style="width:80px; margin:0 auto; text-align:center;" /></td>
+                  <td>${fmtQty(rem, !!it.unit)}</td>
+                  <td><input type="number" class="form-control ret-qty-input" data-si-id="${it.id}" min="0" max="${rem}" step="${it.unit ? 'any' : '1'}" value="0" style="width:90px; margin:0 auto; text-align:center;" /></td>
                 </tr>
               `;
             }).join('')}

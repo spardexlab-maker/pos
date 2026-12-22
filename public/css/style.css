@@ -2292,3 +2292,19 @@ body.dark-mode .product-card { border-top: 4px solid hsl(var(--hue, 214) 75% 60%
 .file-pick:focus-within .file-pick-btn { outline: 2px solid var(--primary); outline-offset: 2px; }
 .products-toolbar { gap: 12px; flex-wrap: wrap; }
 .prod-search { flex: 1 1 220px; max-width: 340px; }
+
+/* ===== v2.7 — products sold by weight ===== */
+.per-kg { font-size: 0.72em; font-weight: 700; color: var(--muted); margin-inline-start: 2px; }
+.per-kg-tag { display: inline-block; font-size: 11px; font-weight: 800; color: var(--primary, #0070FC); background: rgba(0, 112, 252, 0.1); border-radius: 6px; padding: 0 6px; margin-top: 2px; }
+.cart-qty-ctrl.is-weight .cart-qty-input { width: 64px; }
+.qty-unit { font-size: 11px; font-weight: 800; color: var(--muted); }
+.weight-price-line { text-align: center; margin-bottom: 10px; color: var(--muted); }
+.weight-price-line strong { color: var(--text); font-size: 1.1em; }
+.weight-quick { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 14px; }
+.weight-quick .btn { min-height: 48px; font-weight: 800; font-size: 15px; }
+.weight-input { font-size: 20px; font-weight: 800; text-align: center; font-variant-numeric: tabular-nums; }
+.weight-total { text-align: center; font-size: 18px; margin: 4px 0 12px; }
+.weight-total strong { color: var(--success); }
+.scale-settings { border: 1px solid var(--border); border-radius: 12px; padding: 10px 14px 4px; margin: 0 0 14px; }
+.scale-settings legend { font-weight: 800; padding: 0 6px; }
+.form-hint { font-size: 12px; color: var(--muted); margin-bottom: 8px; }

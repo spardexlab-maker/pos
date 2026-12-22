@@ -589,6 +589,27 @@
                 <label>تذييل الفاتورة</label>
                 <input type="text" id="setReceiptFooter" class="form-control" />
               </div>
+              <fieldset class="scale-settings">
+                <legend>ميزان الملصقات (باركود الوزن)</legend>
+                <label class="checkbox-row" style="margin-bottom:8px;">
+                  <input type="checkbox" id="setScaleEnabled" checked />
+                  <span>قراءة باركود الميزان (يبدأ بالبادئة، ثم رمز الصنف 5 أرقام، ثم الوزن أو السعر 5 أرقام)</span>
+                </label>
+                <div class="two-col">
+                  <div class="form-group">
+                    <label>بادئة الباركود</label>
+                    <input type="text" id="setScalePrefix" class="form-control" maxlength="2" inputmode="numeric" value="20" />
+                  </div>
+                  <div class="form-group">
+                    <label>الأرقام الخمسة تمثل</label>
+                    <select id="setScaleMode" class="form-control">
+                      <option value="weight">الوزن بالغرام</option>
+                      <option value="price">السعر</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="form-hint">رمز الصنف بالميزان = باركود المنتج بالبرنامج (مثلاً 00101 أو 101).</div>
+              </fieldset>
               <button type="submit" class="btn btn-primary btn-block">حفظ الإعدادات العامة</button>
             </form>
           </div>
@@ -739,6 +760,39 @@
     </div>
   </div>
 
+  <!-- Weight Modal (v2.7: products sold by the kilo) -->
+  <div id="weightModal" class="modal-backdrop hidden">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <span class="modal-title" id="weightModalTitle">الوزن</span>
+        <button class="modal-close" data-close="weightModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="weight-price-line">سعر الكيلو: <strong id="weightKgPrice">0</strong></div>
+        <div class="weight-quick">
+          <button type="button" class="btn btn-outline" data-w="0.25">ربع كيلو</button>
+          <button type="button" class="btn btn-outline" data-w="0.5">نص كيلو</button>
+          <button type="button" class="btn btn-outline" data-w="0.75">¾ كيلو</button>
+          <button type="button" class="btn btn-outline" data-w="1">كيلو</button>
+          <button type="button" class="btn btn-outline" data-w="1.5">كيلو ونص</button>
+          <button type="button" class="btn btn-outline" data-w="2">2 كيلو</button>
+        </div>
+        <div class="two-col">
+          <div class="form-group">
+            <label>الوزن (كغم)</label>
+            <input type="number" id="weightKgInput" class="form-control weight-input" min="0" step="0.001" inputmode="decimal" placeholder="0.750" />
+          </div>
+          <div class="form-group">
+            <label>أو بالمبلغ</label>
+            <input type="number" id="weightAmountInput" class="form-control weight-input" min="0" step="any" inputmode="decimal" placeholder="مثلاً 1000" />
+          </div>
+        </div>
+        <div class="weight-total">المجموع: <strong id="weightTotal">0</strong></div>
+        <button type="button" id="weightConfirmBtn" class="btn btn-primary btn-block">إضافة للسلة (Enter)</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Category Modal -->
   <div id="categoryModal" class="modal-backdrop hidden">
     <div class="modal modal-sm">
@@ -807,17 +861,21 @@
           <div class="two-col">
             <div class="form-group">
               <label>الكمية الحالية</label>
-              <input type="number" step="1" id="prodStockInput" class="form-control" value="0" />
+              <input type="number" step="any" id="prodStockInput" class="form-control" value="0" />
             </div>
             <div class="form-group">
               <label>حد التنبيه</label>
-              <input type="number" step="1" min="0" id="prodMinStockInput" class="form-control" value="5" />
+              <input type="number" step="any" min="0" id="prodMinStockInput" class="form-control" value="5" />
             </div>
           </div>
           <div class="form-group">
             <label>تاريخ الصلاحية (اختياري)</label>
             <input type="date" id="prodExpiryInput" class="form-control" />
           </div>
+          <label class="checkbox-row" style="margin-bottom:12px;">
+            <input type="checkbox" id="prodByWeightInput" />
+            <span>يُباع بالوزن (كيلو) — السعر والكمية بالكيلوغرام</span>
+          </label>
           <button type="submit" class="btn btn-primary btn-block">حفظ</button>
         </form>
       </div>

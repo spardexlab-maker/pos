@@ -65,6 +65,19 @@ function fmt(num, includeSymbol = true) {
   return includeSymbol && sym ? `${formatted} ${sym}` : formatted;
 }
 
+// Same rounding as the server (roundMoney in server.js): whole units when decimals are hidden (IQD)
+function roundMoney(x) {
+  const s = window.AppState.settings || {};
+  return String(s.hide_decimals) !== 'false' ? Math.round(x) : Math.round(x * 100) / 100;
+}
+
+// Quantity text: "3" for pieces, "0.750 كغم" for weighed products
+function fmtQty(q, byWeight) {
+  const n = Number(q || 0);
+  if (byWeight) return `${n.toLocaleString('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 4 })} كغم`;
+  return Number.isInteger(n) ? String(n) : n.toLocaleString('en-US', { maximumFractionDigits: 4 });
+}
+
 let audioCtx = null;
 function playBeep(mode = 'scan') {
   if (mode === 'error') {
@@ -168,9 +181,9 @@ function renderReceiptHtml(sale, items, settings) {
     <tr>
       <td>
         <div style="font-weight:700;">${escapeHtml(it.product_name)}</div>
-        <div style="font-size:10px; color:#555;">${fmt(it.unit_price)}</div>
+        <div style="font-size:10px; color:#555;">${fmt(it.unit_price)}${it.unit ? ` / ${escapeHtml(it.unit)}` : ''}</div>
       </td>
-      <td>${it.quantity}</td>
+      <td>${fmtQty(it.quantity, !!it.unit)}</td>
       <td>${fmt(it.line_total)}</td>
     </tr>
   `).join('');
