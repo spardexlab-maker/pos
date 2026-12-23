@@ -120,7 +120,8 @@
           <strong id="topbarStoreTitle" style="color:var(--text); font-size:15px;">Spardex Cashier Pro</strong>
           <span class="kbd-pill">F2 بحث سريع</span>
           <span class="kbd-pill">F4 تعليق</span>
-          <span class="kbd-pill">F9 دفع وطباعة</span>
+          <span class="kbd-pill">F8 بيع</span>
+          <span class="kbd-pill">F9 بيع وطباعة</span>
         </div>
         <div class="topbar-actions">
           <div id="liveStatusChip" class="live-chip" title="حالة الاتصال بالجهاز الرئيسي">
@@ -170,7 +171,10 @@
 
           <!-- Left: Cart -->
           <div class="card pos-cart">
-            <div class="card-header" id="cartPanelHeader">سلة المشتريات — فاتورة 1</div>
+            <div class="card-header cart-panel-header">
+              <span id="cartPanelHeader">سلة المشتريات — فاتورة 1</span>
+              <button type="button" id="reprintLastBtn" class="reprint-last-btn hidden" title="طباعة وصل آخر فاتورة">🖨 وصل آخر فاتورة</button>
+            </div>
             <div class="cart-items" id="cartItemsList"></div>
             <div class="cart-footer">
               <div class="pay-methods">
@@ -215,8 +219,9 @@
               </div>
 
               <div class="cart-actions-row">
-                <button type="button" id="holdCartBtn" class="btn btn-warning" title="تعليق الفاتورة وفتح فاتورة جديدة">تعليق (F4)</button>
-                <button type="button" id="checkoutBtn" class="btn btn-success btn-lg">دفع وطباعة (F9)</button>
+                <button type="button" id="holdCartBtn" class="btn btn-warning" title="تعليق الفاتورة وفتح فاتورة جديدة">تعليق<small>F4</small></button>
+                <button type="button" id="sellOnlyBtn" class="btn btn-primary btn-lg" title="حفظ البيع وإغلاق الفاتورة بدون وصل">بيع<small>F8</small></button>
+                <button type="button" id="checkoutBtn" class="btn btn-success btn-lg" title="حفظ البيع وطباعة الوصل">بيع وطباعة<small>F9</small></button>
               </div>
             </div>
           </div>
@@ -722,7 +727,7 @@
                 </div>
               </div>
               <label class="checkbox-row"><input type="checkbox" id="prnSilent" /> <span>تفعيل الطباعة المباشرة بدون نافذة (صامتة)</span></label>
-              <label class="checkbox-row"><input type="checkbox" id="prnAuto" /> <span>طباعة الفاتورة تلقائياً بعد كل عملية بيع</span></label>
+              <div class="form-hint">الطباعة حسب الزر: <strong>بيع (F8)</strong> بدون وصل، و<strong>بيع وطباعة (F9)</strong> يطبع الوصل.</div>
               <label class="checkbox-row"><input type="checkbox" id="prnDrawer" /> <span>فتح درج النقود تلقائياً عند البيع النقدي (الدرج موصول بمنفذ RJ11 في الطابعة)</span></label>
               <div style="display:flex; gap:8px; margin-top:14px; flex-wrap:wrap;">
                 <button type="button" id="prnSaveBtn" class="btn btn-primary">حفظ إعدادات الطابعة</button>

@@ -321,7 +321,7 @@ async function loadPrinterTab() {
   document.getElementById('prnPaper').value = String(p.paperWidth || 80);
   document.getElementById('prnCopies').value = String(p.copies || 1);
   document.getElementById('prnSilent').checked = Boolean(p.silent);
-  document.getElementById('prnAuto').checked = p.autoPrint !== false;
+  // v2.8: printing is chosen per sale (بيع / بيع وطباعة), so there is no auto-print checkbox any more
   document.getElementById('prnDrawer').checked = Boolean(p.openDrawer);
 }
 
@@ -332,7 +332,7 @@ async function savePrinterForm() {
     paperWidth: Number(document.getElementById('prnPaper').value),
     copies: Number(document.getElementById('prnCopies').value),
     silent: document.getElementById('prnSilent').checked,
-    autoPrint: document.getElementById('prnAuto').checked,
+    autoPrint: true,
     openDrawer: document.getElementById('prnDrawer').checked
   };
   const r = await window.spardexDesktop.savePrinterSettings(printer);

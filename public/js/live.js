@@ -25,8 +25,9 @@ function setLiveStatus(online, text) {
   }
   if (label) label.textContent = text;
   document.getElementById('offlineBanner')?.classList.toggle('hidden', online || !LiveSync.everConnected);
-  const checkoutBtn = document.getElementById('checkoutBtn');
-  if (checkoutBtn) checkoutBtn.classList.toggle('is-offline', !online && LiveSync.everConnected);
+  ['checkoutBtn', 'sellOnlyBtn'].forEach((id) => {
+    document.getElementById(id)?.classList.toggle('is-offline', !online && LiveSync.everConnected);
+  });
 }
 
 function liveOnlineText() {

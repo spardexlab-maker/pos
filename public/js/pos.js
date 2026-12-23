@@ -673,8 +673,24 @@ document.addEventListener('DOMContentLoaded', () => {
     showToast('تم تعليق الفاتورة بالأسفل وفتح فاتورة جديدة', 'success');
   });
 
-  // Checkout & Print
-  document.getElementById('checkoutBtn').addEventListener('click', async () => {
+  // Two ways to finish a sale (touch screen): "بيع" saves and clears the cart without a receipt,
+  // "بيع وطباعة" saves and prints. The last invoice can still be printed from the cart header.
+  document.getElementById('sellOnlyBtn').addEventListener('click', () => checkoutCart(false));
+  document.getElementById('checkoutBtn').addEventListener('click', () => checkoutCart(true));
+  document.getElementById('reprintLastBtn').addEventListener('click', async () => {
+    const last = PosState.lastSale;
+    if (!last) return;
+    if (silentPrintingEnabled()) {
+      const pr = await printSilently(renderReceiptHtml(last.sale, last.items, last.settings));
+      if (pr.ok) { showToast(`تم إرسال وصل الفاتورة #${last.sale.invoice_number} للطابعة`, 'success'); return; }
+      showToast(`تعذّرت الطباعة المباشرة: ${pr.error}`, 'error');
+    }
+    openReceiptModal(last.sale, last.items, last.settings);
+  });
+});
+
+async function checkoutCart(withReceipt) {
+  {
     const tab = getActiveTab();
     if (tab.items.length === 0) {
       showToast('أضف منتجات إلى السلة أولاً', 'error');
@@ -689,15 +705,16 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
     // One reference per checkout attempt: if the network drops after the server saved the sale,
-    // pressing F9 again returns the SAME invoice instead of creating a duplicate.
+    // pressing F8/F9 again returns the SAME invoice instead of creating a duplicate.
     if (!tab.clientRef) {
       tab.clientRef = newClientRef();
       persistPosTabs();
     }
-    const checkoutBtn = document.getElementById('checkoutBtn');
+    const btns = [document.getElementById('checkoutBtn'), document.getElementById('sellOnlyBtn')];
+    const clicked = btns[withReceipt ? 0 : 1];
     PosState.checkoutBusy = true;
-    checkoutBtn.disabled = true;
-    checkoutBtn.classList.add('is-busy');
+    btns.forEach((b) => { b.disabled = true; });
+    clicked.classList.add('is-busy');
     try {
       const res = await apiRequest('/api/sales', {
         method: 'POST',
@@ -729,29 +746,35 @@ document.addEventListener('DOMContentLoaded', () => {
       renderPosTabsBar();
       applyStockUpdates(res.stock_updates || []);
       if (typeof refreshAlerts === 'function') refreshAlerts();
-      showToast(`تم حفظ الفاتورة #${res.sale.invoice_number}`, 'success');
+      PosState.lastSale = { sale: res.sale, items: res.items, settings: res.settings };
+      document.getElementById('reprintLastBtn').classList.remove('hidden');
       openDrawerIfEnabled(res.sale.payment_method);
-      const prn = getPrinterSettings();
-      let printed = false;
-      if (silentPrintingEnabled() && prn.autoPrint) {
-        const pr = await printSilently(renderReceiptHtml(res.sale, res.items, res.settings));
-        printed = pr.ok;
-        if (!pr.ok) showToast(`تعذّرت الطباعة المباشرة: ${pr.error}`, 'error');
+      if (!withReceipt) {
+        const change = Number(res.sale.change_amount) || 0;
+        showToast(`✔ تم البيع — فاتورة #${res.sale.invoice_number}${change > 0 ? ` • الباقي ${fmt(change)}` : ''}`, 'success');
+        document.getElementById('posSearchInput')?.focus();
+      } else {
+        showToast(`تم حفظ الفاتورة #${res.sale.invoice_number}`, 'success');
+        let printed = false;
+        if (silentPrintingEnabled()) {
+          const pr = await printSilently(renderReceiptHtml(res.sale, res.items, res.settings));
+          printed = pr.ok;
+          if (!pr.ok) showToast(`تعذّرت الطباعة المباشرة: ${pr.error}`, 'error');
+        }
+        if (!printed) openReceiptModal(res.sale, res.items, res.settings);
       }
-      if (!printed) openReceiptModal(res.sale, res.items, res.settings);
       if (typeof refreshShiftChip === 'function') refreshShiftChip();
     } catch (err) {
       playBeep('error');
       showAlert(err.network
-        ? `${err.message}\n\nالفاتورة ما زالت مفتوحة ولم تضِع. اضغط "دفع وطباعة" مرة أخرى بعد عودة الاتصال (لن تتكرر الفاتورة).`
+        ? `${err.message}\n\nالفاتورة ما زالت مفتوحة ولم تضِع. اضغط "بيع" أو "بيع وطباعة" مرة أخرى بعد عودة الاتصال (لن تتكرر الفاتورة).`
         : err.message);
     } finally {
       PosState.checkoutBusy = false;
-      checkoutBtn.disabled = false;
-      checkoutBtn.classList.remove('is-busy');
+      btns.forEach((b) => { b.disabled = false; b.classList.remove('is-busy'); });
     }
-  });
-});
+  }
+}
 
 // Each card gets a colour strip that follows its category, so categories are easy to tell apart.
 // Products without a photo no longer show a placeholder box: shorter cards, more products per screen.

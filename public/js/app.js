@@ -199,6 +199,9 @@ document.addEventListener('DOMContentLoaded', () => {
     } else if (e.key === 'F9') {
       e.preventDefault();
       document.getElementById('checkoutBtn')?.click();
+    } else if (e.key === 'F8') {
+      e.preventDefault();
+      document.getElementById('sellOnlyBtn')?.click();
     }
   });
 

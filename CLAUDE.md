@@ -1,12 +1,12 @@
 # CLAUDE.md — Project Handoff & Engineering Guide
 
-This file provides complete context for **Claude** (or any developer) taking over **Spardex Cashier Pro** (`v2.7.0`) by **Spardex Lab LLC**.
+This file provides complete context for **Claude** (or any developer) taking over **Spardex Cashier Pro** (`v2.8.0`) by **Spardex Lab LLC**.
 
 ---
 
 ## 1. Brand & Company Identity
 - **App Name:** `Spardex Cashier Pro`
-- **Version:** `2.7.0`
+- **Version:** `2.8.0`
 - **Company:** `Spardex Lab LLC` (`شركة سباردكس لاب للحلول البرمجية`)
 - **Tagline:** `برمجيات تُبنى بعناية` / `Software, thoughtfully built.`
 - **Website:** `https://www.spardexlab.site/`
@@ -117,6 +117,10 @@ This file provides complete context for **Claude** (or any developer) taking ove
 2. ~~Bundle `Chart.js` & `JsBarcode` locally~~ (done in v2.3.0). ~~Multi-terminal LAN mode~~ (done in v2.3.0).
 3. **Customers & Credit/Debt Ledger (`العملاء والديون / الآجل`):** Credit sales, partial/full debt repayments, payment receipts, customer statements.
 5. **Dual Currency (`IQD + USD`)** with daily exchange rate.
+
+### v2.8.0 checkout notes
+- Two finish buttons share `checkoutCart(withReceipt)` in `pos.js`: `#sellOnlyBtn` (F8, no receipt) and `#checkoutBtn` (F9, prints silently when enabled, else opens the receipt modal). Both use the same `client_ref` idempotency and busy lock.
+- `PosState.lastSale` keeps the last invoice; `#reprintLastBtn` in the cart header prints it. The per-terminal `printer.autoPrint` flag is no longer shown (always saved as true): the button decides.
 
 ### v2.7.0 sold-by-weight notes
 - Quantities are decimals (kg) with 4-decimal precision: `roundQty` (server.js) and `roundKg` (pos.js) must stay in step. Line totals use `roundMoney` (whole units when `hide_decimals`, else 2 decimals) on both sides (`roundMoney` in server.js and api.js), so a cash payment equal to the shown total is never refused.
