@@ -11,6 +11,7 @@ async function loadSettingsView() {
     document.getElementById('setHideDecimals').checked = s.hide_decimals === 'true';
     document.getElementById('setEnableSound').checked = s.enable_sound !== 'false';
     document.getElementById('setScaleEnabled').checked = s.scale_enabled !== 'false';
+    document.getElementById('setCashierMaxDiscount').value = s.cashier_max_discount ?? '100';
     document.getElementById('setScalePrefix').value = s.scale_prefix || '20';
     document.getElementById('setScaleMode').value = s.scale_mode === 'price' ? 'price' : 'weight';
 
@@ -189,6 +190,7 @@ document.addEventListener('DOMContentLoaded', () => {
     fd.append('hide_decimals', document.getElementById('setHideDecimals').checked ? 'true' : 'false');
     fd.append('enable_sound', document.getElementById('setEnableSound').checked ? 'true' : 'false');
     fd.append('scale_enabled', document.getElementById('setScaleEnabled').checked ? 'true' : 'false');
+    fd.append('cashier_max_discount', document.getElementById('setCashierMaxDiscount').value || '100');
     fd.append('scale_prefix', document.getElementById('setScalePrefix').value.trim() || '20');
     fd.append('scale_mode', document.getElementById('setScaleMode').value);
     const logoFile = document.getElementById('settingsLogoInput').files[0];

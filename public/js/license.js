@@ -22,6 +22,10 @@ async function refreshLicense() {
 function renderLicenseIndicators() {
   const st = LicenseState.status;
   if (!st) return;
+  if (st.clock_warning && !LicenseState.clockWarned && typeof showToast === 'function') {
+    LicenseState.clockWarned = true;
+    showToast(st.clock_warning, 'error');
+  }
   const cls = st.state === 'licensed' ? 'ok' : st.state === 'trial' ? 'trial' : 'expired';
   const banner = document.getElementById('loginLicenseBanner');
   if (banner) {

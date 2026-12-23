@@ -21,7 +21,8 @@ function getDb() {
     db.exec('PRAGMA journal_mode = WAL;');
     db.exec('PRAGMA foreign_keys = ON;');
     db.exec('PRAGMA busy_timeout = 5000;');
-    db.exec('PRAGMA synchronous = NORMAL;');
+    // FULL: a sale is on disk before the receipt prints, even if the power cuts right after (frequent in Iraq)
+    db.exec('PRAGMA synchronous = FULL;');
   }
   return db;
 }
@@ -284,7 +285,9 @@ function initDatabase() {
     // Label-scale barcodes (v2.7.0): EAN-13 = prefix(2) + item code(5) + weight in grams or price(5) + check
     scale_enabled: 'true',
     scale_prefix: '20',
-    scale_mode: 'weight'
+    scale_mode: 'weight',
+    // v2.9.0: highest invoice discount (in % of the invoice) a non-manager may give; 100 = no limit
+    cashier_max_discount: '100'
   };
 
   const insertSetting = conn.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');

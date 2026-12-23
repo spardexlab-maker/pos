@@ -54,7 +54,14 @@ function terminalFromReq(req) {
   const raw = req.headers['x-terminal-name'] || req.query.terminal || '';
   let name = '';
   try { name = decodeURIComponent(String(raw)); } catch { name = String(raw); }
-  return name.trim().slice(0, 40);
+  name = name.trim().slice(0, 40);
+  // A plain browser sends no name (or the generic "متصفح"): name it by its address so each browser
+  // gets its own shift and shows up separately in the connected-devices list
+  if (!name || name === 'متصفح') {
+    const ip = String((req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, '');
+    name = `متصفح ${ip === '::1' ? '127.0.0.1' : ip}`.trim();
+  }
+  return name;
 }
 
 // ==================== LIVE EVENTS (Server-Sent Events) ====================
@@ -96,12 +103,38 @@ const storage = multer.diskStorage({
     cb(null, `${Date.now()}-${crypto.randomBytes(4).toString('hex')}${ext}`);
   }
 });
-const upload = multer({ storage, limits: { fileSize: 10 * 1024 * 1024 } });
+// Only real raster images: an uploaded .html/.svg would be served from this app's own address
+// and could run scripts with a logged-in user's token.
+const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp']);
+const upload = multer({
+  storage,
+  limits: { fileSize: 10 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    if (IMAGE_EXTS.has(ext) && /^image\/(png|jpe?g|gif|webp|bmp|x-ms-bmp)$/i.test(file.mimetype || '')) return cb(null, true);
+    const err = new Error('يُسمح فقط بالصور (PNG, JPG, GIF, WEBP)');
+    err.status = 400;
+    cb(err);
+  }
+});
 const uploadMemory = multer({ storage: multer.memoryStorage(), limits: { fileSize: 60 * 1024 * 1024 } }); // CSV catalogs up to ~400k rows
 
+// Basic hardening headers (the app is reachable from the shop's local network)
+app.disable('x-powered-by');
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  next();
+});
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
-app.use('/uploads', express.static(UPLOADS_DIR));
+// Uploaded files are only ever served as images (older uploads of other types are refused)
+app.use('/uploads', (req, res, next) => {
+  if (!IMAGE_EXTS.has(path.extname(req.path).toLowerCase())) return res.status(404).end();
+  res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox");
+  next();
+}, express.static(UPLOADS_DIR));
 app.use(express.static(path.join(__dirname, 'public')));
 
 // Auth middleware
@@ -130,6 +163,22 @@ function requirePermission(perm) {
     if (req.user.role === 'مدير' || req.user.permissions[perm]) return next();
     return res.status(403).json({ error: 'ليس لديك صلاحية للوصول إلى هذا القسم' });
   };
+}
+
+// Cost prices and profit are only for users who manage products or see reports, not for a cashier
+function canSeeCost(user) {
+  return user.role === 'مدير' || !!user.permissions.products || !!user.permissions.reports;
+}
+function hideCost(req, value) {
+  if (canSeeCost(req.user) || value == null) return value;
+  const strip = (o) => {
+    if (!o || typeof o !== 'object') return o;
+    const c = { ...o };
+    delete c.cost; delete c.unit_cost; delete c.total_cost; delete c.profit;
+    if (Array.isArray(c.variants)) c.variants = c.variants.map(strip);
+    return c;
+  };
+  return Array.isArray(value) ? value.map(strip) : strip(value);
 }
 
 function safeJsonParse(str, fallback) {
@@ -165,12 +214,20 @@ function licenseStatus() {
   return license.getStatus(getAllSettings());
 }
 
-function terminalLimitError(terminal) {
+function clientIp(req) {
+  const ip = String((req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, '');
+  return ip === '::1' ? '127.0.0.1' : ip;
+}
+
+// Devices are counted by network address (a name can be copied, an address on the shop LAN can not)
+function terminalLimitError(req) {
   const st = licenseStatus();
-  const active = new Set([...liveClients.values()].map((c) => c.terminal));
-  if (!terminal || active.has(terminal)) return null;
+  const ip = clientIp(req);
+  const active = new Map();
+  for (const c of liveClients.values()) if (!active.has(c.ip)) active.set(c.ip, c.terminal);
+  if (active.has(ip)) return null;
   if (active.size >= st.terminals) {
-    return `الترخيص يسمح بتشغيل ${st.terminals} أجهزة كاشير فقط في نفس الوقت، وهي متصلة حالياً (${[...active].join('، ')}). أغلق أحد الأجهزة أو اطلب ترخيصاً لعدد أكبر من Spardex Lab.`;
+    return `الترخيص يسمح بتشغيل ${st.terminals} أجهزة كاشير فقط في نفس الوقت، وهي متصلة حالياً (${[...active.values()].join('، ')}). أغلق أحد الأجهزة أو اطلب ترخيصاً لعدد أكبر من Spardex Lab.`;
   }
   return null;
 }
@@ -214,18 +271,42 @@ app.get('/api/public/store-info', (_req, res) => {
 });
 
 // ==================== AUTH ROUTES ====================
+// Wrong-password throttle: 5 failures for the same user from the same device lock that pair for
+// 5 minutes (stops guessing the admin password from another device on the shop network).
+const loginFailures = new Map();
+const LOGIN_MAX_FAILS = 5;
+const LOGIN_LOCK_MS = 5 * 60 * 1000;
+function loginKey(req, username) {
+  return `${String(req.socket.remoteAddress || '')}|${String(username).trim().toLowerCase()}`;
+}
+
 app.post('/api/auth/login', (req, res) => {
   const { username, password } = req.body || {};
   if (!username || !password) {
     return res.status(400).json({ error: 'يرجى إدخال اسم المستخدم وكلمة المرور' });
   }
+  const key = loginKey(req, username);
+  const fail = loginFailures.get(key);
+  if (fail && fail.until > Date.now()) {
+    const mins = Math.ceil((fail.until - Date.now()) / 60000);
+    return res.status(429).json({ error: `محاولات دخول خاطئة كثيرة. حاول مرة أخرى بعد ${mins} دقيقة.` });
+  }
   const db = getDb();
   const user = db.prepare('SELECT * FROM users WHERE username = ?').get(String(username).trim());
   if (!user || !bcrypt.compareSync(String(password), user.password_hash)) {
+    const f = fail && fail.until > 0 && fail.until <= Date.now() ? { count: 0, until: 0 } : (fail || { count: 0, until: 0 });
+    f.count++;
+    if (f.count >= LOGIN_MAX_FAILS) {
+      f.until = Date.now() + LOGIN_LOCK_MS;
+      f.count = 0;
+      logActivity(null, 'النظام', 'LOGIN_LOCKED', `Too many failed logins for "${String(username).slice(0, 40)}" from ${String(req.socket.remoteAddress || '')}`);
+    }
+    loginFailures.set(key, f);
     return res.status(401).json({ error: 'اسم المستخدم أو كلمة المرور غير صحيحة' });
   }
+  loginFailures.delete(key);
 
-  const limitErr = terminalLimitError(terminalFromReq(req));
+  const limitErr = terminalLimitError(req);
   if (limitErr) return res.status(403).json({ error: limitErr, code: 'TERMINALS' });
 
   const now = nowLocalString();
@@ -265,6 +346,8 @@ app.get('/api/auth/me', requireAuth, (req, res) => {
 
 // Live event stream for real-time sync between terminals
 app.get('/api/events', requireAuth, (req, res) => {
+  const limitErr = terminalLimitError(req);
+  if (limitErr) return res.status(403).json({ error: limitErr, code: 'TERMINALS' });
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
     'Cache-Control': 'no-cache, no-transform',
@@ -596,7 +679,7 @@ app.get('/api/products/lookup', requireAuth, (req, res) => {
   }
   if (!product) return res.status(404).json({ error: `الباركود ${code} غير موجود في المنتجات` });
   attachVariants(db, [product]);
-  res.json({ product, variant, quantity });
+  res.json({ product: hideCost(req, product), variant: hideCost(req, variant), quantity });
 });
 
 app.get('/api/products', requireAuth, (req, res) => {
@@ -630,7 +713,7 @@ app.get('/api/products', requireAuth, (req, res) => {
       LIMIT ? OFFSET ?
     `).all(...params, ...orderParams, limit, offset);
     attachVariants(db, items);
-    return res.json({ items, total, offset, limit });
+    return res.json({ items: hideCost(req, items), total, offset, limit });
   }
   let sql = `
     SELECT p.*, c.name AS category_name, s.name AS supplier_name
@@ -661,7 +744,7 @@ app.get('/api/products', requireAuth, (req, res) => {
   for (const p of products) {
     p.variants = variantMap.get(p.id) || [];
   }
-  res.json(products);
+  res.json(hideCost(req, products));
 });
 
 app.post('/api/products', requireAuth, requirePermission('products'), upload.single('image'), (req, res) => {
@@ -792,7 +875,7 @@ app.get('/api/products/:id/details', requireAuth, (req, res) => {
   if (!product) return res.status(404).json({ error: 'المنتج غير موجود' });
   const variants = db.prepare('SELECT * FROM product_variants WHERE product_id = ? ORDER BY id ASC').all(product.id);
   const movements = db.prepare('SELECT * FROM stock_movements WHERE product_id = ? ORDER BY id DESC LIMIT 100').all(product.id);
-  res.json({ product, variants, movements });
+  res.json({ product: hideCost(req, product), variants: hideCost(req, variants), movements });
 });
 
 app.post('/api/products/:id/variants', requireAuth, requirePermission('products'), (req, res) => {
@@ -826,6 +909,8 @@ app.post('/api/sales', requireAuth, requirePermission('pos'), (req, res) => {
       code: 'LICENSE'
     });
   }
+  const devErr = terminalLimitError(req);
+  if (devErr) return res.status(403).json({ error: devErr, code: 'TERMINALS' });
   const clientRef = client_ref ? String(client_ref).slice(0, 64) : null;
 
   // Idempotency: if this exact checkout was already saved (e.g. network dropped before the
@@ -834,7 +919,7 @@ app.post('/api/sales', requireAuth, requirePermission('pos'), (req, res) => {
     const dup = db.prepare('SELECT * FROM sales WHERE client_ref = ?').get(clientRef);
     if (dup) {
       const dupItems = db.prepare('SELECT * FROM sale_items WHERE sale_id = ?').all(dup.id);
-      return res.status(200).json({ sale: dup, items: dupItems, settings: getAllSettings(), stock_updates: [], duplicate: true });
+      return res.status(200).json({ sale: hideCost(req, dup), items: hideCost(req, dupItems), settings: getAllSettings(), stock_updates: [], duplicate: true });
     }
   }
 
@@ -843,14 +928,18 @@ app.post('/api/sales', requireAuth, requirePermission('pos'), (req, res) => {
   const preparedItems = [];
   const moneySettings = getAllSettings();
 
+  const MAX_LINE_QTY = 100000;
   for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
     const qty = roundQty(Number(item.quantity) || 0);
     if (qty <= 0) continue;
+    // e.g. a barcode scanned into the quantity box by mistake
+    if (qty > MAX_LINE_QTY) return res.status(400).json({ error: `كمية غير منطقية (${qty}). تأكد من الكمية قبل البيع.` });
     const prod = db.prepare(`
       SELECT p.*, c.name AS category_name
       FROM products p LEFT JOIN categories c ON p.category_id = c.id
       WHERE p.id = ?
-    `).get(item.product_id);
+    `).get(Number(item.product_id) || 0);
     if (!prod) continue;
 
     let unitPrice = Number(prod.price);
@@ -860,7 +949,7 @@ app.post('/api/sales', requireAuth, requirePermission('pos'), (req, res) => {
     let variantId = null;
 
     if (item.variant_id) {
-      const v = db.prepare('SELECT * FROM product_variants WHERE id = ? AND product_id = ?').get(item.variant_id, prod.id);
+      const v = db.prepare('SELECT * FROM product_variants WHERE id = ? AND product_id = ?').get(Number(item.variant_id) || 0, prod.id);
       if (v) {
         variantId = v.id;
         unitPrice = Number(v.price) || unitPrice;
@@ -893,6 +982,10 @@ app.post('/api/sales', requireAuth, requirePermission('pos'), (req, res) => {
   }
 
   const numDiscount = Math.max(0, Math.min(subtotal, Number(discount) || 0));
+  const maxPct = Math.max(0, Math.min(100, Number(moneySettings.cashier_max_discount ?? 100)));
+  if (req.user.role !== 'مدير' && maxPct < 100 && subtotal > 0 && numDiscount > subtotal * maxPct / 100 + 0.0001) {
+    return res.status(400).json({ error: `الخصم أكبر من المسموح للكاشير (${maxPct}% من الفاتورة = ${roundMoney(subtotal * maxPct / 100, moneySettings)}). اطلب من المدير.` });
+  }
   const netTotal = Math.max(0, subtotal - numDiscount);
   const profit = netTotal - totalCost;
   const payMethod = payment_method === 'بطاقة' ? 'بطاقة' : 'نقد';
@@ -957,7 +1050,7 @@ app.post('/api/sales', requireAuth, requirePermission('pos'), (req, res) => {
     const sale = db.prepare('SELECT * FROM sales WHERE id = ?').get(saleId);
     const saleItems = db.prepare('SELECT * FROM sale_items WHERE sale_id = ?').all(saleId);
     const settings = getAllSettings();
-    res.status(201).json({ sale, items: saleItems, settings, stock_updates: stockUpdates });
+    res.status(201).json({ sale: hideCost(req, sale), items: hideCost(req, saleItems), settings, stock_updates: stockUpdates });
   } catch (err) {
     try { db.exec('ROLLBACK'); } catch { /* ignore */ }
     console.error('Sale error:', err);
@@ -972,7 +1065,7 @@ app.get('/api/sales/:id', requireAuth, (req, res) => {
   const items = db.prepare('SELECT * FROM sale_items WHERE sale_id = ?').all(sale.id);
   const returns = db.prepare('SELECT * FROM sales_returns WHERE sale_id = ? ORDER BY id DESC').all(sale.id);
   const settings = getAllSettings();
-  res.json({ sale, items, returns, settings });
+  res.json({ sale: hideCost(req, sale), items: hideCost(req, items), returns, settings });
 });
 
 app.post('/api/sales/:id/return', requireAuth, requirePermission('reports'), (req, res) => {
@@ -989,14 +1082,20 @@ app.post('/api/sales/:id/return', requireAuth, requirePermission('reports'), (re
   let totalReturnedCost = 0;
   const createdAt = nowLocalString();
   const stockUpdates = [];
+  // The invoice discount is shared over its lines: a customer who paid 8,000 for 10,000 of goods
+  // gets 8,000 back, not 10,000 (otherwise the drawer ends up short).
+  const saleSubtotal = Number(sale.subtotal) || 0;
+  const paidRatio = saleSubtotal > 0 ? Math.max(0, Math.min(1, (saleSubtotal - Number(sale.discount || 0)) / saleSubtotal)) : 1;
 
+  let returnedLines = 0;
   db.exec('BEGIN IMMEDIATE');
   try {
     for (const reqItem of items) {
+      if (!reqItem || typeof reqItem !== 'object') continue;
       const retQty = roundQty(Number(reqItem.return_qty) || 0);
       if (retQty <= 0) continue;
 
-      const si = db.prepare('SELECT * FROM sale_items WHERE id = ? AND sale_id = ?').get(reqItem.sale_item_id, sale.id);
+      const si = db.prepare('SELECT * FROM sale_items WHERE id = ? AND sale_id = ?').get(Number(reqItem.sale_item_id) || 0, sale.id);
       if (!si) continue;
 
       const remaining = roundQty(Number(si.quantity) - Number(si.returned_qty || 0));
@@ -1004,9 +1103,11 @@ app.post('/api/sales/:id/return', requireAuth, requirePermission('reports'), (re
       if (actualRet <= 0) continue;
 
       // returning everything left of a line refunds exactly what was charged for it
-      const refundPart = actualRet === remaining
-        ? Math.max(0, roundMoney(Number(si.line_total) - roundMoney(Number(si.returned_qty || 0) * Number(si.unit_price))))
-        : roundMoney(actualRet * Number(si.unit_price));
+      const grossPart = actualRet === remaining
+        ? Math.max(0, Number(si.line_total) - Number(si.returned_qty || 0) * Number(si.unit_price))
+        : actualRet * Number(si.unit_price);
+      const refundPart = roundMoney(grossPart * paidRatio);
+      returnedLines++;
       const costPart = actualRet * Number(si.unit_cost || 0);
       totalRefund += refundPart;
       totalReturnedCost += costPart;
@@ -1037,13 +1138,16 @@ app.post('/api/sales/:id/return', requireAuth, requirePermission('reports'), (re
       }
     }
 
-    if (totalRefund <= 0) {
+    if (returnedLines === 0) {
       db.exec('ROLLBACK');
       return res.status(400).json({ error: 'لا توجد كميات قابلة للإرجاع' });
     }
 
     const allItems = db.prepare('SELECT quantity, returned_qty FROM sale_items WHERE sale_id = ?').all(sale.id);
     const fullyReturned = allItems.every((x) => Number(x.returned_qty) >= Number(x.quantity));
+    // Never refund more than is left of the invoice; the last return gives back exactly the rest
+    const remainingNet = Math.max(0, Number(sale.net_total) || 0);
+    if (fullyReturned || totalRefund > remainingNet) totalRefund = remainingNet;
     const newStatus = fullyReturned ? 'مرتجع كلي' : 'مرتجع جزئي';
     const newNet = Math.max(0, Number(sale.net_total) - totalRefund);
     const newCost = Math.max(0, Number(sale.total_cost) - totalReturnedCost);
@@ -1449,12 +1553,18 @@ app.get('/api/reports/export-csv', requireAuth, requirePermission('reports'), (r
   const rows = db.prepare(`SELECT * FROM sales s WHERE ${where} ORDER BY s.id DESC`).all(...params);
 
   const header = ['رقم الفاتورة', 'التاريخ', 'العميل', 'الكاشير', 'طريقة الدفع', 'الحالة', 'المجموع الفرعي', 'الخصم', 'الصافي', 'الربح'];
+  // Text cells are quoted and never start with = + - @ (Excel would run them as formulas)
+  const cell = (v) => {
+    let t = String(v ?? '');
+    if (/^[=+\-@\t\r]/.test(t)) t = `'${t}`;
+    return `"${t.replace(/"/g, '""')}"`;
+  };
   const csvLines = [header.join(',')];
   for (const r of rows) {
     csvLines.push([
-      `#${r.invoice_number}`, `"${r.created_at}"`, `"${r.customer_name}"`,
-      `"${r.user_name}"`, `"${r.payment_method}"`, `"${r.status || 'مكتمل'}"`,
-      r.subtotal.toFixed(2), r.discount.toFixed(2), r.net_total.toFixed(2), r.profit.toFixed(2)
+      `#${r.invoice_number}`, cell(r.created_at), cell(r.customer_name),
+      cell(r.user_name), cell(r.payment_method), cell(r.status || 'مكتمل'),
+      Number(r.subtotal).toFixed(2), Number(r.discount).toFixed(2), Number(r.net_total).toFixed(2), Number(r.profit).toFixed(2)
     ].join(','));
   }
 
@@ -1470,19 +1580,49 @@ app.get('/api/users', requireAuth, (_req, res) => {
   res.json(rows.map((u) => ({ ...u, permissions: safeJsonParse(u.permissions, {}) })));
 });
 
+const ROLES = ['كاشير', 'مدير'];
+const PERM_KEYS = ['pos', 'products', 'expenses', 'reports', 'users', 'settings'];
+const isManager = (u) => u && u.role === 'مدير';
+
+// Only keep known permission keys; a non-manager can grant only permissions they hold themselves
+function cleanPermissions(perms, actor) {
+  const out = {};
+  for (const k of PERM_KEYS) {
+    if (perms && perms[k] && (isManager(actor) || actor.permissions[k])) out[k] = true;
+  }
+  return out;
+}
+
+function managerCount(db) {
+  return db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'مدير'").get().n;
+}
+
+function revokeUserSessions(userId, keepToken) {
+  const db = getDb();
+  db.prepare('DELETE FROM sessions WHERE user_id = ? AND token <> ?').run(userId, keepToken || '');
+  for (const [tok, sess] of sessions) {
+    if (sess.userId === userId && tok !== keepToken) sessions.delete(tok);
+  }
+}
+
 app.post('/api/users', requireAuth, requirePermission('users'), (req, res) => {
   const { full_name, username, password, role, permissions } = req.body || {};
   if (!full_name || !username || !password) {
     return res.status(400).json({ error: 'الاسم الكامل واسم الدخول وكلمة المرور مطلوبة' });
   }
+  if (String(password).length < 4) return res.status(400).json({ error: 'كلمة المرور قصيرة جداً (4 أحرف على الأقل)' });
+  const newRole = ROLES.includes(role) ? role : 'كاشير';
+  if (newRole === 'مدير' && !isManager(req.user)) {
+    return res.status(403).json({ error: 'فقط المدير يمكنه إنشاء حساب مدير' });
+  }
   const db = getDb();
   const hash = bcrypt.hashSync(String(password), 10);
-  const permsJson = JSON.stringify(permissions || { pos: true });
+  const permsJson = JSON.stringify(cleanPermissions(permissions || { pos: true }, req.user));
   try {
     const info = db.prepare(`
       INSERT INTO users (full_name, username, password_hash, role, permissions)
       VALUES (?, ?, ?, ?, ?)
-    `).run(String(full_name).trim(), String(username).trim(), hash, role || 'كاشير', permsJson);
+    `).run(String(full_name).trim(), String(username).trim(), hash, newRole, permsJson);
     logActivity(req.user.id, req.user.full_name, 'ADD_USER', `Added user: ${full_name} (${username})`);
     res.status(201).json({ id: info.lastInsertRowid });
   } catch {
@@ -1496,15 +1636,30 @@ app.put('/api/users/:id', requireAuth, requirePermission('users'), (req, res) =>
   if (!existing) return res.status(404).json({ error: 'المستخدم غير موجود' });
 
   const { full_name, username, password, role, permissions } = req.body || {};
-  const newHash = password && String(password).trim() ? bcrypt.hashSync(String(password), 10) : existing.password_hash;
-  const newPerms = permissions ? JSON.stringify(permissions) : existing.permissions;
+  const newRole = role === undefined ? existing.role : (ROLES.includes(role) ? role : existing.role);
+  // A user-manager who is not a manager can not touch managers or make anyone (themselves included) a manager
+  if (!isManager(req.user) && (isManager(existing) || newRole === 'مدير')) {
+    return res.status(403).json({ error: 'فقط المدير يمكنه تعديل حسابات المدراء أو منح صلاحية مدير' });
+  }
+  if (existing.role === 'مدير' && newRole !== 'مدير' && managerCount(db) <= 1) {
+    return res.status(400).json({ error: 'لا يمكن إلغاء صلاحية آخر مدير في النظام' });
+  }
+  if (existing.id === req.user.id && newRole !== existing.role) {
+    return res.status(400).json({ error: 'لا يمكنك تغيير دورك بنفسك' });
+  }
+  const passwordChanged = !!(password && String(password).trim());
+  if (passwordChanged && String(password).length < 4) return res.status(400).json({ error: 'كلمة المرور قصيرة جداً (4 أحرف على الأقل)' });
+  const newHash = passwordChanged ? bcrypt.hashSync(String(password), 10) : existing.password_hash;
+  const newPerms = permissions ? JSON.stringify(cleanPermissions(permissions, req.user)) : existing.permissions;
 
   try {
     db.prepare(`
       UPDATE users SET full_name = ?, username = ?, password_hash = ?, role = ?, permissions = ?
       WHERE id = ?
-    `).run(String(full_name || existing.full_name).trim(), String(username || existing.username).trim(), newHash, role || existing.role, newPerms, existing.id);
-    logActivity(req.user.id, req.user.full_name, 'EDIT_USER', `Updated user: ${full_name || existing.full_name}`);
+    `).run(String(full_name || existing.full_name).trim(), String(username || existing.username).trim(), newHash, newRole, newPerms, existing.id);
+    // a new password logs the account out everywhere else (e.g. a cashier who knew the old one)
+    if (passwordChanged) revokeUserSessions(existing.id, req.token);
+    logActivity(req.user.id, req.user.full_name, 'EDIT_USER', `Updated user: ${full_name || existing.full_name}${passwordChanged ? ' (password changed)' : ''}`);
     res.json({ ok: true });
   } catch {
     res.status(400).json({ error: 'اسم الدخول مستخدم بالفعل' });
@@ -1516,7 +1671,11 @@ app.delete('/api/users/:id', requireAuth, requirePermission('users'), (req, res)
   const target = db.prepare('SELECT * FROM users WHERE id = ?').get(req.params.id);
   if (!target) return res.status(404).json({ error: 'المستخدم غير موجود' });
   if (target.username === 'admin') return res.status(400).json({ error: 'لا يمكن حذف المدير الرئيسي للنظام' });
+  if (target.id === req.user.id) return res.status(400).json({ error: 'لا يمكنك حذف حسابك وأنت مسجّل به' });
+  if (isManager(target) && !isManager(req.user)) return res.status(403).json({ error: 'فقط المدير يمكنه حذف حساب مدير' });
+  if (isManager(target) && managerCount(db) <= 1) return res.status(400).json({ error: 'لا يمكن حذف آخر مدير في النظام' });
   db.prepare('DELETE FROM users WHERE id = ?').run(target.id);
+  revokeUserSessions(target.id, null);
   logActivity(req.user.id, req.user.full_name, 'DELETE_USER', `Deleted user: ${target.full_name}`);
   res.json({ ok: true });
 });
@@ -1550,7 +1709,7 @@ app.post('/api/settings/general', requireAuth, requirePermission('settings'), up
   const {
     store_name, store_phone, store_address, receipt_footer,
     currency_symbol, hide_decimals, enable_sound, expiry_alert_days,
-    scale_enabled, scale_prefix, scale_mode
+    scale_enabled, scale_prefix, scale_mode, cashier_max_discount
   } = req.body || {};
   const upsert = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
 
@@ -1565,6 +1724,10 @@ app.post('/api/settings/general', requireAuth, requirePermission('settings'), up
   if (scale_enabled !== undefined) upsert.run('scale_enabled', String(scale_enabled) === 'false' ? 'false' : 'true');
   if (scale_prefix !== undefined) upsert.run('scale_prefix', String(scale_prefix).replace(/\D/g, '').slice(0, 2) || '20');
   if (scale_mode !== undefined) upsert.run('scale_mode', scale_mode === 'price' ? 'price' : 'weight');
+  if (cashier_max_discount !== undefined && cashier_max_discount !== '') {
+    const pct = Math.max(0, Math.min(100, Number(cashier_max_discount)));
+    if (Number.isFinite(pct)) upsert.run('cashier_max_discount', String(pct));
+  }
   if (req.file) upsert.run('store_logo', `/uploads/${req.file.filename}`);
 
   logActivity(req.user.id, req.user.full_name, 'UPDATE_SETTINGS', 'Updated general store settings');
@@ -1613,7 +1776,7 @@ function performBackup(backupType, userId, userName) {
       LIMIT -1 OFFSET 30
     `).all();
     for (const old of oldAuto) {
-      if (old.file_path && fs.existsSync(old.file_path)) {
+      if (old.file_path && /^spardex_backup_[\w-]+\.db$/.test(path.basename(old.file_path)) && fs.existsSync(old.file_path)) {
         try { fs.unlinkSync(old.file_path); } catch { /* ignore */ }
       }
       db.prepare('DELETE FROM backups WHERE id = ?').run(old.id);
@@ -1637,6 +1800,28 @@ function keepSessionAfterRestore(req) {
         .run(req.token, req.user.id, req.terminal || '', now, now);
     }
   } catch { /* ignore */ }
+}
+
+// Open a candidate database file read-only and make sure it is a healthy Spardex database
+// BEFORE it replaces the live one (a broken file would otherwise leave the shop with no data).
+function validateDbFile(filePath) {
+  const { DatabaseSync } = require('node:sqlite');
+  let conn;
+  try {
+    conn = new DatabaseSync(filePath, { readOnly: true });
+    const ok = conn.prepare('PRAGMA quick_check').get();
+    if (!ok || Object.values(ok)[0] !== 'ok') return 'الملف تالف (فشل فحص سلامة قاعدة البيانات)';
+    const tables = new Set(conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name));
+    for (const t of ['users', 'products', 'sales', 'settings']) {
+      if (!tables.has(t)) return 'الملف ليس نسخة احتياطية من برنامج Spardex Cashier Pro';
+    }
+    if (!conn.prepare('SELECT COUNT(*) AS n FROM users').get().n) return 'النسخة لا تحتوي على أي مستخدم';
+    return null;
+  } catch (err) {
+    return `تعذّر فتح الملف: ${err.message}`;
+  } finally {
+    try { conn && conn.close(); } catch { /* ignore */ }
+  }
 }
 
 function runExitBackupIfEnabled() {
@@ -1671,12 +1856,19 @@ app.post('/api/backups/restore-upload', requireAuth, requirePermission('settings
   if (!magic.startsWith('SQLite format 3')) {
     return res.status(400).json({ error: 'الملف المختار ليس قاعدة بيانات SQLite صالحة' });
   }
+  const tmpPath = `${DB_PATH}.incoming-${Date.now()}`;
+  fs.writeFileSync(tmpPath, req.file.buffer);
+  const bad = validateDbFile(tmpPath);
+  if (bad) {
+    try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+    return res.status(400).json({ error: bad });
+  }
   try {
     // Take a safety snapshot before overwriting current DB
     try { performBackup('أمان قبل الاستعادة', req.user.id, req.user.full_name); } catch { /* ignore */ }
 
     closeDb();
-    fs.writeFileSync(DB_PATH, req.file.buffer);
+    fs.renameSync(tmpPath, DB_PATH);
     for (const suffix of ['-wal', '-shm']) {
       if (fs.existsSync(DB_PATH + suffix)) fs.unlinkSync(DB_PATH + suffix);
     }
@@ -1685,6 +1877,7 @@ app.post('/api/backups/restore-upload', requireAuth, requirePermission('settings
     logActivity(req.user.id, req.user.full_name, 'RESTORE_FILE', `Restored external DB file: ${req.file.originalname || 'backup.db'}`);
     res.json({ ok: true });
   } catch (err) {
+    try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch { /* ignore */ }
     initDatabase();
     res.status(500).json({ error: `فشل استعادة الملف: ${err.message}` });
   }
@@ -1701,6 +1894,8 @@ app.post('/api/backups/:id/restore', requireAuth, requirePermission('settings'),
   const db = getDb();
   const rec = db.prepare('SELECT * FROM backups WHERE id = ?').get(req.params.id);
   if (!rec || !fs.existsSync(rec.file_path)) return res.status(404).json({ error: 'ملف النسخة الاحتياطية غير موجود' });
+  const bad = validateDbFile(rec.file_path);
+  if (bad) return res.status(400).json({ error: bad });
   try {
     try { performBackup('أمان قبل الاستعادة', req.user.id, req.user.full_name); } catch { /* ignore */ }
     closeDb();
@@ -1721,7 +1916,8 @@ app.post('/api/backups/:id/restore', requireAuth, requirePermission('settings'),
 app.delete('/api/backups/:id', requireAuth, requirePermission('settings'), (req, res) => {
   const db = getDb();
   const rec = db.prepare('SELECT * FROM backups WHERE id = ?').get(req.params.id);
-  if (rec && fs.existsSync(rec.file_path)) {
+  // only ever delete files this app created (a restored database could carry any path in this table)
+  if (rec && /^spardex_backup_[\w-]+\.db$/.test(path.basename(rec.file_path || '')) && fs.existsSync(rec.file_path)) {
     try { fs.unlinkSync(rec.file_path); } catch { /* ignore */ }
   }
   db.prepare('DELETE FROM backups WHERE id = ?').run(req.params.id);
@@ -1740,6 +1936,14 @@ function dailyBackupCheck() {
 }
 setTimeout(dailyBackupCheck, 2 * 60 * 1000).unref();
 setInterval(dailyBackupCheck, 30 * 60 * 1000).unref();
+
+// Upload / body errors become a clear Arabic message instead of an HTML error page
+app.use((err, _req, res, _next) => {
+  const status = err.status || (err.code === 'LIMIT_FILE_SIZE' ? 400 : 500);
+  const msg = err.code === 'LIMIT_FILE_SIZE' ? 'حجم الملف أكبر من المسموح' : (status < 500 ? err.message : 'حدث خطأ في الخادم');
+  if (status >= 500) console.error(err);
+  res.status(status).json({ error: msg });
+});
 
 let currentPort = 0;
 

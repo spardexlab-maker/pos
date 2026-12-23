@@ -1,12 +1,12 @@
 # CLAUDE.md — Project Handoff & Engineering Guide
 
-This file provides complete context for **Claude** (or any developer) taking over **Spardex Cashier Pro** (`v2.8.0`) by **Spardex Lab LLC**.
+This file provides complete context for **Claude** (or any developer) taking over **Spardex Cashier Pro** (`v2.9.0`) by **Spardex Lab LLC**.
 
 ---
 
 ## 1. Brand & Company Identity
 - **App Name:** `Spardex Cashier Pro`
-- **Version:** `2.8.0`
+- **Version:** `2.9.0`
 - **Company:** `Spardex Lab LLC` (`شركة سباردكس لاب للحلول البرمجية`)
 - **Tagline:** `برمجيات تُبنى بعناية` / `Software, thoughtfully built.`
 - **Website:** `https://www.spardexlab.site/`
@@ -117,6 +117,17 @@ This file provides complete context for **Claude** (or any developer) taking ove
 2. ~~Bundle `Chart.js` & `JsBarcode` locally~~ (done in v2.3.0). ~~Multi-terminal LAN mode~~ (done in v2.3.0).
 3. **Customers & Credit/Debt Ledger (`العملاء والديون / الآجل`):** Credit sales, partial/full debt repayments, payment receipts, customer statements.
 5. **Dual Currency (`IQD + USD`)** with daily exchange rate.
+
+### v2.9.0 security & correctness notes (audit)
+- Returns: refund = gross line part × `(subtotal - discount) / subtotal`, capped at the invoice's remaining `net_total`; the return that empties the invoice refunds exactly what is left. Empty-return check counts lines, not money (a 100%-discount invoice still returns stock).
+- Users: only a `مدير` can create/edit/delete managers or grant the role; nobody changes their own role; the last manager can not be demoted/deleted; a non-manager can only grant permissions they hold (`cleanPermissions`); a password change revokes that user's other sessions (`revokeUserSessions`).
+- Login throttle: 5 failures per (IP, username) → HTTP 429 for 5 min (in memory).
+- Uploads: `IMAGE_EXTS` + image mimetype only (multer `fileFilter`); `/uploads` serves only image extensions with a sandbox CSP; global `nosniff`, `X-Frame-Options: SAMEORIGIN`; JSON error handler at the end.
+- Terminal limit counts distinct client IPs among live SSE clients (`terminalLimitError(req)`), checked at login, on `/api/events` and on `POST /api/sales`. A nameless browser becomes `متصفح <ip>`.
+- Restore (upload and from list) runs `validateDbFile` (read-only open, `quick_check`, tables users/products/sales/settings) before swapping; backup files are deleted only if named `spardex_backup_*.db`.
+- Trial/clock guard (`lib/license.js`): HMAC-signed marker `{s: first-use, l: latest date seen}` in `%ProgramData%\SpardexLab\spx-cache.dat` and `%LOCALAPPDATA%\SpardexLab\spx-cache.dat` (`SPARDEX_TRIAL_MARKER` overrides, for tests — give each test DB its own). Trial = earliest start; "today" = max(real, latest seen), also used for license `exp`. `clock_warning` is shown as a toast.
+- `cashier_max_discount` setting (% of invoice, 100 = no limit; managers exempt). `hideCost()` strips cost/profit from product and sale responses for users without `products`/`reports` permission.
+- Sale line quantity > 100000 is refused; body ids are coerced with `Number()`; `PRAGMA synchronous = FULL`.
 
 ### v2.8.0 checkout notes
 - Two finish buttons share `checkoutCart(withReceipt)` in `pos.js`: `#sellOnlyBtn` (F8, no receipt) and `#checkoutBtn` (F9, prints silently when enabled, else opens the receipt modal). Both use the same `client_ref` idempotency and busy lock.
