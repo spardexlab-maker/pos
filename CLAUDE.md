@@ -1,12 +1,12 @@
 # CLAUDE.md — Project Handoff & Engineering Guide
 
-This file provides complete context for **Claude** (or any developer) taking over **Spardex Cashier Pro** (`v2.9.0`) by **Spardex Lab LLC**.
+This file provides complete context for **Claude** (or any developer) taking over **Spardex Cashier Pro** (`v2.9.1`) by **Spardex Lab LLC**.
 
 ---
 
 ## 1. Brand & Company Identity
 - **App Name:** `Spardex Cashier Pro`
-- **Version:** `2.9.0`
+- **Version:** `2.9.1`
 - **Company:** `Spardex Lab LLC` (`شركة سباردكس لاب للحلول البرمجية`)
 - **Tagline:** `برمجيات تُبنى بعناية` / `Software, thoughtfully built.`
 - **Website:** `https://www.spardexlab.site/`
@@ -97,6 +97,7 @@ This file provides complete context for **Claude** (or any developer) taking ove
 | `public/js/reports.js` | 7 report tabs, Chart.js line & doughnut charts, True Net Profit (`sales_profit - expenses`), Invoice inspection, Partial/Full Sales Returns, CSV export & PDF print |
 | `public/js/users.js` | Users CRUD, granular permissions, cashier performance stats modal |
 | `public/js/settings.js` | Store info/logo, currency/sound/expiry config, instant backup, native folder browse, auto-backup config, external `.db` restore |
+| `tools/tutorial-videos/` | Arabic tutorial video recorder (`make-videos.sh`, `scenes.js` = one scene per video, `lib.js` = captions/cursor/highlight overlay + desktop stub) |
 | `scripts/seed-iraq-catalog.js` | Deterministic Iraqi catalog generator (default 100,000 products, 38 categories): seeds a DB (`INSERT OR IGNORE`) or writes an import CSV (`--csv`, `--count`, `--stock demo|zero`, `--seed`) |
 | `scripts/iraq-catalog-data.js` | Catalog templates: category → lines `{brands, items:[[name, variants, sizes?, brands?]], sizes}`; tiers L/S/P; prices are APPROXIMATE IQD estimates |
 
@@ -117,6 +118,10 @@ This file provides complete context for **Claude** (or any developer) taking ove
 2. ~~Bundle `Chart.js` & `JsBarcode` locally~~ (done in v2.3.0). ~~Multi-terminal LAN mode~~ (done in v2.3.0).
 3. **Customers & Credit/Debt Ledger (`العملاء والديون / الآجل`):** Credit sales, partial/full debt repayments, payment receipts, customer statements.
 5. **Dual Currency (`IQD + USD`)** with daily exchange rate.
+
+### v2.9.1 notes
+- `openModal` moves the opened modal to the end of its parent, so the newest window is on top (the X report preview used to open behind `#shiftModal`). `#alertModal` has `z-index: 1500` (above modals, below toasts at 2000).
+- Tutorial videos: `tools/tutorial-videos/` (Playwright + ffmpeg recorder, demo shop "أسواق النخيل", 14 Arabic videos + a joined full video). Needs `SPARDEX_PRIVATE_KEY` for the demo license. Videos are release assets, not committed.
 
 ### v2.9.0 security & correctness notes (audit)
 - Returns: refund = gross line part × `(subtotal - discount) / subtotal`, capped at the invoice's remaining `net_total`; the return that empties the invoice refunds exactly what is left. Empty-return check counts lines, not money (a 100%-discount invoice still returns stock).

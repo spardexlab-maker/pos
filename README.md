@@ -1,4 +1,4 @@
-# Spardex Cashier Pro (v2.9.0)
+# Spardex Cashier Pro (v2.9.1)
 
 نظام نقاط بيع وكاشير متكامل لسطح المكتب (Windows) يعمل **100% أوفلاين بدون إنترنت** بقاعدة بيانات SQLite محلية، من تطوير شركة **Spardex Lab LLC** — *برمجيات تُبنى بعناية*.
 
@@ -10,13 +10,19 @@
 
 ## تحميل البرنامج (Windows)
 من صفحة **[Releases](https://github.com/spardexlab-maker/pos/releases)**:
-- `Spardex Cashier Pro Setup 2.9.0.exe` — ملف التنصيب (موصى به).
-- `Spardex Cashier Pro 2.9.0 Portable.exe` — نسخة محمولة بدون تنصيب.
+- `Spardex Cashier Pro Setup 2.9.1.exe` — ملف التنصيب (موصى به).
+- `Spardex Cashier Pro 2.9.1 Portable.exe` — نسخة محمولة بدون تنصيب.
 - `iraq-catalog-100000.csv` و `iraq-catalog-10000.csv` — كتالوج منتجات عراقية جاهز للاستيراد (انظر أدناه).
 
 📘 **دليل التنصيب والربط بين جهازين خطوة بخطوة:** [docs/دليل-التنصيب-والربط.md](docs/دليل-التنصيب-والربط.md)
 
 ---
+
+## فيديوهات الشرح 🎬
+14 فيديو قصير بالعربي (دقيقة إلى 3 دقائق) + فيديو كامل (24 دقيقة) يشرح كل شي بالبرنامج: البيع، التعليق، الوزن والميزان، المنتجات، الاستيراد، الورديات وتقرير Z، المصاريف، التقارير، الإرجاع، المستخدمين، الإعدادات والطابعة والنسخ الاحتياطي، التفعيل، وربط حاسبتين. تنزل من صفحة الإصدار (Releases) مع ملف التنصيب. طريقة إعادة تسجيلها: `tools/tutorial-videos/README.md`.
+
+## v2.9.1
+- إصلاح: معاينة **تقرير X** كانت تفتح خلف نافذة الوردية (ما تبين) عند عدم تفعيل الطباعة المباشرة. هسه أي نافذة جديدة تطلع فوق، ورسائل التنبيه دائماً بالأعلى.
 
 ## الجديد في v2.9.0 — فحص أمني وإصلاحات (تحديث مهم)
 - **إصلاح الإرجاع مع الخصم:** فاتورة 10,000 عليها خصم 2,000 (دفع الزبون 8,000) كانت ترجع 10,000 والدرج ينقص 2,000. الآن الخصم يتوزّع على المواد، ولا يُرجع أكثر من صافي الفاتورة أبداً.
@@ -143,8 +149,8 @@ node scripts/seed-iraq-catalog.js --stock zero --count 20000 --csv catalog.csv
 
 ### بناء ملفات ويندوز (`.exe`)
 ```bash
-npm run build:installer   # dist/Spardex Cashier Pro Setup 2.9.0.exe
-npm run build:portable    # dist/Spardex Cashier Pro 2.9.0 Portable.exe
+npm run build:installer   # dist/Spardex Cashier Pro Setup 2.9.1.exe
+npm run build:portable    # dist/Spardex Cashier Pro 2.9.1 Portable.exe
 npm run build:all         # الاثنين معاً
 ```
 > البناء يتم تلقائياً أيضاً عبر **GitHub Actions** (`.github/workflows/build-windows.yml`) على جهاز ويندوز عند كل `push`، ويُنشر الملفان في صفحة Releases.

@@ -2333,3 +2333,6 @@ body.dark-mode .product-card { border-top: 4px solid hsl(var(--hue, 214) 75% 60%
   .cart-actions-row .btn { font-size: 15px; min-height: 58px; }
   .reprint-last-btn { font-size: 11px; padding: 4px 7px; }
 }
+
+/* v2.9: a message box always stays above any other open window */
+#alertModal { z-index: 1500; }

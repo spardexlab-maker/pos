@@ -163,6 +163,8 @@ function showAlert(msg) {
 
 function openModal(id) {
   const modal = document.getElementById(id);
+  // the newest window goes on top (e.g. the X report preview opened from the shift window)
+  if (modal && modal.parentNode && modal.nextElementSibling) modal.parentNode.appendChild(modal);
   modal?.classList.remove('hidden');
   // forms are reset before opening: refresh the visible file names
   setTimeout(() => modal?.querySelectorAll('input[type="file"]').forEach((i) => i._syncFileName && i._syncFileName()), 0);
