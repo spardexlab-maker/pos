@@ -769,6 +769,44 @@
     </div>
   </div>
 
+  <!-- Quick add (v2.10): an unknown barcode at the till becomes a product in a few seconds -->
+  <div id="quickAddModal" class="modal-backdrop hidden">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <span class="modal-title">منتج جديد — غير موجود بالبرنامج</span>
+        <button class="modal-close" data-close="quickAddModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <form id="quickAddForm" autocomplete="off">
+          <div class="form-group">
+            <label>الباركود</label>
+            <input type="text" id="qaBarcode" class="form-control" required />
+          </div>
+          <div class="form-group">
+            <label>اسم المنتج</label>
+            <input type="text" id="qaName" class="form-control" required />
+          </div>
+          <div class="two-col">
+            <div class="form-group">
+              <label>سعر البيع</label>
+              <input type="number" step="any" min="0" id="qaPrice" class="form-control" required inputmode="decimal" />
+            </div>
+            <div class="form-group">
+              <label>الكمية الموجودة <small class="text-muted">(اختياري)</small></label>
+              <input type="number" step="any" id="qaStock" class="form-control" inputmode="decimal" placeholder="0" />
+            </div>
+          </div>
+          <label class="checkbox-row" style="margin-bottom:12px;">
+            <input type="checkbox" id="qaByWeight" />
+            <span>يُباع بالكيلو</span>
+          </label>
+          <button type="submit" class="btn btn-success btn-block">حفظ وإضافة للسلة</button>
+          <p class="text-muted" style="font-size:12px; margin-top:8px;">سعر الشراء والفئة تكدر تكملهن بعدين من شاشة المنتجات.</p>
+        </form>
+      </div>
+    </div>
+  </div>
+
   <!-- Weight Modal (v2.7: products sold by the kilo) -->
   <div id="weightModal" class="modal-backdrop hidden">
     <div class="modal modal-sm">
@@ -832,14 +870,10 @@
       <div class="modal-body">
         <form id="productForm">
           <input type="hidden" id="prodEditId" />
-          <div style="text-align:center; margin-bottom:12px;">
-            <img id="prodImgPreview" class="logo-preview-img hidden" alt="صورة المنتج" />
-            <input type="file" id="prodImageInput" accept="image/*" />
-          </div>
           <div class="form-group">
             <label>الباركود</label>
             <div style="display:flex; gap:6px;">
-              <input type="text" id="prodBarcodeInput" class="form-control" required />
+              <input type="text" id="prodBarcodeInput" class="form-control" required placeholder="امسح الباركود أو اضغط توليد" />
               <button type="button" id="genBarcodeBtn" class="btn btn-dark btn-sm" style="white-space:nowrap;">توليد تلقائي</button>
             </div>
           </div>
@@ -849,43 +883,54 @@
           </div>
           <div class="two-col">
             <div class="form-group">
+              <label>سعر البيع</label>
+              <input type="number" step="any" min="0" id="prodPriceInput" class="form-control" required inputmode="decimal" />
+            </div>
+            <div class="form-group">
+              <label>الكمية الموجودة</label>
+              <input type="number" step="any" id="prodStockInput" class="form-control" value="0" inputmode="decimal" />
+            </div>
+          </div>
+          <div class="two-col">
+            <div class="form-group">
+              <label>سعر الشراء <small class="text-muted">(لحساب الربح)</small></label>
+              <input type="number" step="any" min="0" id="prodCostInput" class="form-control" inputmode="decimal" placeholder="اختياري" />
+            </div>
+            <div class="form-group">
               <label>الفئة</label>
               <select id="prodCategorySelect" class="form-control"></select>
             </div>
+          </div>
+          <details class="more-opts" id="prodMoreOpts">
+            <summary>خيارات إضافية (المورد، التنبيه، الصلاحية، الوزن، الصورة)</summary>
             <div class="form-group">
               <label>المورد</label>
               <select id="prodSupplierSelect" class="form-control"></select>
             </div>
-          </div>
-          <div class="two-col">
-            <div class="form-group">
-              <label>سعر البيع</label>
-              <input type="number" step="any" min="0" id="prodPriceInput" class="form-control" required />
+            <div class="two-col">
+              <div class="form-group">
+                <label>نبهني لما تنزل الكمية إلى</label>
+                <input type="number" step="any" min="0" id="prodMinStockInput" class="form-control" value="5" />
+              </div>
+              <div class="form-group">
+                <label>تاريخ الصلاحية</label>
+                <input type="date" id="prodExpiryInput" class="form-control" />
+              </div>
             </div>
+            <label class="checkbox-row" style="margin-bottom:12px;">
+              <input type="checkbox" id="prodByWeightInput" />
+              <span>يُباع بالوزن (كيلو) — السعر والكمية بالكيلوغرام</span>
+            </label>
             <div class="form-group">
-              <label>سعر التكلفة</label>
-              <input type="number" step="any" min="0" id="prodCostInput" class="form-control" required />
+              <label>صورة المنتج</label>
+              <img id="prodImgPreview" class="logo-preview-img hidden" alt="صورة المنتج" />
+              <input type="file" id="prodImageInput" accept="image/*" />
             </div>
+          </details>
+          <div class="form-actions-row">
+            <button type="submit" class="btn btn-primary" data-after="close">حفظ</button>
+            <button type="submit" class="btn btn-success" id="prodSaveNextBtn" data-after="next">حفظ وإضافة غيره</button>
           </div>
-          <div class="two-col">
-            <div class="form-group">
-              <label>الكمية الحالية</label>
-              <input type="number" step="any" id="prodStockInput" class="form-control" value="0" />
-            </div>
-            <div class="form-group">
-              <label>حد التنبيه</label>
-              <input type="number" step="any" min="0" id="prodMinStockInput" class="form-control" value="5" />
-            </div>
-          </div>
-          <div class="form-group">
-            <label>تاريخ الصلاحية (اختياري)</label>
-            <input type="date" id="prodExpiryInput" class="form-control" />
-          </div>
-          <label class="checkbox-row" style="margin-bottom:12px;">
-            <input type="checkbox" id="prodByWeightInput" />
-            <span>يُباع بالوزن (كيلو) — السعر والكمية بالكيلوغرام</span>
-          </label>
-          <button type="submit" class="btn btn-primary btn-block">حفظ</button>
         </form>
       </div>
     </div>

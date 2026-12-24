@@ -522,6 +522,62 @@ function addFoundProduct(p, variant, quantity) {
   else addToCart(p);
 }
 
+// v2.10: an unknown barcode at the till: whoever may add products gets a 4-box form
+// (barcode filled in), the product is saved and goes straight into the cart.
+function canAddProducts() {
+  const u = window.AppState && window.AppState.user;
+  return Boolean(u && (u.role === 'مدير' || (u.permissions && u.permissions.products)));
+}
+
+function barcodeNotFound(code) {
+  playBeep('error');
+  if (!canAddProducts()) {
+    showToast(`الباركود ${code} غير موجود — بلّغ المدير حتى يضيفه`, 'error');
+    return;
+  }
+  document.getElementById('quickAddForm').reset();
+  document.getElementById('qaBarcode').value = code;
+  openModal('quickAddModal');
+  setTimeout(() => document.getElementById('qaName').focus(), 60);
+}
+
+function initQuickAdd() {
+  const form = document.getElementById('quickAddForm');
+  if (!form) return;
+  form.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.target.tagName !== 'INPUT' || e.target.type === 'checkbox') return;
+    const order = ['qaBarcode', 'qaName', 'qaPrice', 'qaStock'];
+    const i = order.indexOf(e.target.id);
+    if (i === -1 || i === order.length - 1) return;
+    e.preventDefault();
+    document.getElementById(order[i + 1]).focus();
+  });
+  let busy = false;
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (busy) return;
+    busy = true;
+    const fd = new FormData();
+    fd.append('barcode', document.getElementById('qaBarcode').value.trim());
+    fd.append('name', document.getElementById('qaName').value.trim());
+    fd.append('price', document.getElementById('qaPrice').value);
+    fd.append('cost', '0');
+    fd.append('stock', document.getElementById('qaStock').value || '0');
+    fd.append('by_weight', document.getElementById('qaByWeight').checked ? '1' : '0');
+    try {
+      const product = await apiRequest('/api/products', { method: 'POST', body: fd });
+      closeModal('quickAddModal');
+      showToast(`تمت إضافة "${product.name}" للمنتجات والسلة`, 'success');
+      addToCart(product);
+      renderPosProducts(true);
+    } catch (err) {
+      showAlert(err.message);
+    } finally {
+      busy = false;
+    }
+  });
+}
+
 async function addByBarcode(code) {
   code = String(code || '').trim();
   if (!code) return false;
@@ -545,6 +601,7 @@ async function addByBarcode(code) {
 document.addEventListener('DOMContentLoaded', () => {
   initPosTabs();
   initWeightModal();
+  initQuickAdd();
 
   const searchInput = document.getElementById('posSearchInput');
   let searchTimer = null;
@@ -580,9 +637,10 @@ document.addEventListener('DOMContentLoaded', () => {
         return;
       }
       if (/^\d{4,}$/.test(code)) {
-        playBeep('error');
-        showToast(`الباركود ${code} غير موجود في المنتجات`, 'error');
-        searchInput.select();
+        searchInput.value = '';
+        PosState.searchQuery = '';
+        renderPosProducts(true);
+        barcodeNotFound(code);
       }
     }
   });
@@ -606,10 +664,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const code = scanBuffer;
         scanBuffer = '';
         addByBarcode(code).then((found) => {
-          if (found === false) {
-            playBeep('error');
-            showToast(`الباركود ${code} غير موجود في المنتجات`, 'error');
-          }
+          if (found === false) barcodeNotFound(code);
         });
       }
       scanBuffer = '';

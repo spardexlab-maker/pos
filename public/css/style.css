@@ -2336,3 +2336,10 @@ body.dark-mode .product-card { border-top: 4px solid hsl(var(--hue, 214) 75% 60%
 
 /* v2.9: a message box always stays above any other open window */
 #alertModal { z-index: 1500; }
+
+/* v2.10 simple entry: optional fields folded away, two save buttons */
+details.more-opts { border: 1px dashed var(--border, #d0d7e2); border-radius: 10px; padding: 8px 12px; margin: 4px 0 14px; }
+details.more-opts > summary { cursor: pointer; font-weight: 700; color: var(--primary, #0070FC); padding: 4px 0; list-style-position: inside; }
+details.more-opts[open] > summary { margin-bottom: 10px; }
+.form-actions-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.form-actions-row .btn { min-height: 48px; font-size: 16px; }

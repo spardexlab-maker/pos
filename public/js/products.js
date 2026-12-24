@@ -308,7 +308,23 @@ function openProductFormModal(product = null) {
   } else {
     preview.classList.add('hidden');
   }
+  // the extra options stay folded unless this product already uses one of them
+  document.getElementById('prodMoreOpts').open = Boolean(product && (product.supplier_id || product.expiry_date ||
+    Number(product.by_weight) === 1 || product.image));
+  document.getElementById('prodSaveNextBtn').classList.toggle('hidden', Boolean(product));
   openModal('productModal');
+  setTimeout(() => document.getElementById(product ? 'prodNameInput' : 'prodBarcodeInput').focus(), 60);
+}
+
+// After "حفظ وإضافة غيره": keep the category/supplier, empty the rest, ready for the next scan
+function resetProductFormForNext() {
+  const keepCat = document.getElementById('prodCategorySelect').value;
+  const keepSup = document.getElementById('prodSupplierSelect').value;
+  const keepOpen = document.getElementById('prodMoreOpts').open;
+  openProductFormModal(null);
+  document.getElementById('prodCategorySelect').value = keepCat;
+  document.getElementById('prodSupplierSelect').value = keepSup;
+  document.getElementById('prodMoreOpts').open = keepOpen;
 }
 
 async function openProductDetails(productId) {
@@ -465,6 +481,20 @@ document.addEventListener('DOMContentLoaded', () => {
   // Add Product
   document.getElementById('addProductBtn').addEventListener('click', () => openProductFormModal(null));
 
+  // The scanner ends with Enter: in the barcode box it moves to the name instead of saving a half-filled form.
+  // In the other boxes Enter goes to the next box; on the last one it saves.
+  const prodForm = document.getElementById('productForm');
+  prodForm.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.target.tagName !== 'INPUT' || e.target.type === 'checkbox' || e.target.type === 'file') return;
+    const order = ['prodBarcodeInput', 'prodNameInput', 'prodPriceInput', 'prodStockInput', 'prodCostInput'];
+    const i = order.indexOf(e.target.id);
+    if (i === -1 || i === order.length - 1) return;
+    e.preventDefault();
+    const next = document.getElementById(order[i + 1]);
+    next.focus();
+    if (next.select) next.select();
+  });
+
   document.getElementById('prodImageInput').addEventListener('change', (e) => {
     const file = e.target.files[0];
     if (file) {
@@ -490,14 +520,16 @@ document.addEventListener('DOMContentLoaded', () => {
     fd.append('by_weight', document.getElementById('prodByWeightInput').checked ? '1' : '0');
     const imgFile = document.getElementById('prodImageInput').files[0];
     if (imgFile) fd.append('image', imgFile);
+    const addNext = !id && e.submitter && e.submitter.dataset.after === 'next';
 
     try {
       if (id) await apiRequest(`/api/products/${id}`, { method: 'PUT', body: fd });
       else await apiRequest('/api/products', { method: 'POST', body: fd });
-      closeModal('productModal');
+      if (addNext) resetProductFormForNext();
+      else closeModal('productModal');
       await loadProductsView();
       if (typeof refreshAlerts === 'function') refreshAlerts();
-      showToast('تم حفظ المنتج بنجاح', 'success');
+      showToast(addNext ? 'تم الحفظ ✓ — امسح باركود المنتج التالي' : 'تم حفظ المنتج بنجاح', 'success');
     } catch (err) {
       showAlert(err.message);
     }
