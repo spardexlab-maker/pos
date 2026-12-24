@@ -537,6 +537,11 @@ function barcodeNotFound(code) {
   }
   document.getElementById('quickAddForm').reset();
   document.getElementById('qaBarcode').value = code;
+  // the category list: the category open on the sale screen is chosen for you
+  const sel = document.getElementById('qaCategory');
+  sel.innerHTML = '<option value="">بدون صنف</option>' +
+    (PosState.categories || []).map((c) => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join('');
+  sel.value = PosState.selectedCategory !== 'all' ? String(PosState.selectedCategory) : '';
   openModal('quickAddModal');
   setTimeout(() => document.getElementById('qaName').focus(), 60);
 }
@@ -564,6 +569,7 @@ function initQuickAdd() {
     fd.append('cost', '0');
     fd.append('stock', document.getElementById('qaStock').value || '0');
     fd.append('by_weight', document.getElementById('qaByWeight').checked ? '1' : '0');
+    fd.append('category_id', document.getElementById('qaCategory').value);
     try {
       const product = await apiRequest('/api/products', { method: 'POST', body: fd });
       closeModal('quickAddModal');

@@ -121,6 +121,7 @@ V['04-البيع-بالوزن-والميزان'] = {
     await t.step('تعريف مادة بالوزن');
     await goto(t, 'products');
     await t.click('#addProductBtn', 'وعند إضافة منتج جديد…', { after: 1200 });
+    await t.click('#prodMoreOpts summary', 'افتح <b>خيارات إضافية</b>…', { after: 900 });
     await t.point('label.checkbox-row:has(#prodByWeightInput)', 'فعّل <b>يُباع بالوزن</b>: السعر يصير لكل كيلو والمخزون بالكيلو', { ms: 4200 });
     await closeModal(t, 'productModal');
     await t.clear();
@@ -144,17 +145,20 @@ V['05-المنتجات-والمخزون'] = {
     await t.click('#addProductBtn', 'إضافة <b>منتج جديد</b>', { after: 1200 });
     await t.click('#genBarcodeBtn', 'المادة ما عليها باركود؟ اضغط <b>توليد</b> ينطيك باركود جاهز', { after: 900 });
     await t.say('وإذا عليها باركود: وجّه القارئ على خانة الباركود وينكتب وحده', { ms: 3200 });
+    await t.say('الأساسيات بس: <b>الاسم، السعر، الكمية</b> — و Enter ينقلك للخانة اللي بعدها', { ms: 3400 });
     await t.type('#prodNameInput', 'كليجة النخيل بالتمر 500غم', 'اسم المنتج');
-    await t.select('#prodCategorySelect', { label: 'منتجات العيد' }, 'القسم');
-    await t.select('#prodSupplierSelect', { index: 1 }, 'المورد (اختياري)');
     await t.type('#prodPriceInput', '4000', '<b>سعر البيع</b>');
-    await t.type('#prodCostInput', '3000', '<b>سعر الشراء</b> (الكلفة) — حتى يحسب البرنامج الربح');
-    await t.type('#prodStockInput', '40', 'الكمية الموجودة بالمخزن');
-    await t.type('#prodMinStockInput', '10', '<b>الحد الأدنى</b>: إذا نزلت الكمية تحته يطلع تنبيه');
+    await t.type('#prodStockInput', '40', 'الكمية الموجودة');
+    await t.type('#prodCostInput', '3000', '<b>سعر الشراء</b> (اختياري) — حتى يحسب البرنامج الربح');
+    await t.select('#prodCategorySelect', { label: 'منتجات العيد' }, '<b>الصنف</b> — مفضّل تختاره، حتى تلكاه بسرعة بشاشة البيع');
+    await t.click('#prodMoreOpts summary', 'باقي الخيارات مطوية هنا — تفتحها بس إذا تحتاجها', { after: 1000 });
+    await t.select('#prodSupplierSelect', { index: 1 }, 'المورد');
+    await t.type('#prodMinStockInput', '10', '<b>التنبيه</b>: إذا نزلت الكمية لهذا الرقم يطلع تنبيه');
     await page.locator('#prodExpiryInput').fill('2027-03-01');
-    await t.point('#prodExpiryInput', 'تاريخ الانتهاء (اختياري) — ينبهك قبل ما تنتهي');
-    await t.point('#prodImageInput', 'وتكدر تضيف صورة للمنتج (اختياري)');
-    await t.click('#productForm button[type="submit"]', 'حفظ', { after: 1500 });
+    await t.point('#prodExpiryInput', 'تاريخ الانتهاء — ينبهك قبل ما تنتهي');
+    await t.point('#prodImageInput', 'وصورة المنتج');
+    await t.point('#prodSaveNextBtn', 'عندك بضاعة هواية؟ <b>حفظ وإضافة غيره</b> يفتحلك واحد جديد بنفس الصنف', { ms: 3600 });
+    await t.click('#productForm button[data-after="close"]', 'حفظ', { after: 1500 });
     await t.step('البحث');
     await t.type('#prodSearchInput', 'كليجة النخيل', 'ابحث بالاسم أو الباركود');
     await sleep(1200);
@@ -183,7 +187,7 @@ V['05-المنتجات-والمخزون'] = {
     await t.step('تعديل السعر');
     await t.click('#productsTableBody [data-edit-prod] >> nth=0', 'تغيّر السعر؟ زر <b>تعديل</b>', { after: 1200 });
     await t.type('#prodPriceInput', '4250', 'السعر الجديد');
-    await t.click('#productForm button[type="submit"]', null, { after: 1400 });
+    await t.click('#productForm button[data-after="close"]', null, { after: 1400 });
     await t.point('#productsTableBody [data-del-prod] >> nth=0', 'وزر <b>الحذف</b> — الفواتير القديمة تبقى سليمة', { ms: 3000 });
     await t.clear();
     await t.card(outro('المنتجات ✔', ['أقسام ومنتجات وباركود تلقائي', 'الحد الأدنى وتاريخ الانتهاء', 'تعديل المخزون مع سجل كامل', 'أحجام وملصقات باركود']), 4500);
@@ -525,6 +529,49 @@ V['14-ربط-حاسبتين-بالشبكة'] = {
     sse.destroy();
     await t.clear();
     await t.card(outro('الربط ✔', ['رئيسي واحد يحفظ البيانات', 'الفرعي يلكي الرئيسي وحده', 'نفس المخزون والتقارير فوراً', 'الرئيسي لازم يبقى شغّال (UPS)']), 4800);
+  }
+};
+
+// ---------------------------------------------------------------- 15
+V['15-اضافة-مادة-جديدة-بسرعة'] = {
+  scene: async (t, page, { login }) => {
+    await t.card(intro('15', 'إضافة مادة جديدة بسرعة', 'باركود مو موجود وقت البيع • الصنف • إدخال بضاعة كثيرة ورا بعض'), 4500);
+    await login(false);
+    await t.hideCard();
+    await t.step('باركود مو موجود');
+    await t.click('#posCategoriesList [data-cat] >> nth=1', 'الزبون جاب مادة جديدة؟ (هسه احنا فاتحين صنف <b>المشروبات الغازية</b>)', { after: 1200 });
+    await t.type('#posSearchInput', '6260000000123', 'امسح الباركود…', { delay: 35 });
+    await t.key('Enter', null, { after: 1300 });
+    await t.say('المادة مو موجودة بالبرنامج → تطلع نافذة صغيرة والباركود مكتوب بيها', { ms: 3600 });
+    await t.type('#qaName', 'شراب توت بري 1 لتر', 'اكتب <b>الاسم</b> واضغط Enter');
+    await t.type('#qaPrice', '2500', '<b>السعر</b>');
+    await t.type('#qaStock', '24', 'الكمية الموجودة (اختياري)');
+    await t.point('#qaCategory', '<b>الصنف</b> انختار وحده = الصنف المفتوح بشاشة البيع، وتكدر تغيّره', { ms: 4000 });
+    await t.click('#quickAddForm button[type="submit"]', 'حفظ وإضافة للسلة', { after: 1500 });
+    await t.say('انحفظت بالمنتجات ✔ وانضافت للفاتورة ✔ — بدون ما توكف البيع', { ms: 3800 });
+    await t.say('الكاشير اللي ما عنده صلاحية المنتجات تطلعله رسالة: <b>بلّغ المدير</b>', { ms: 3600 });
+    await t.step('بضاعة كثيرة ورا بعض');
+    await goto(t, 'products', 'وصلت بضاعة جديدة؟ من <b>المنتجات</b>');
+    await t.click('.cat-manage-item[data-sel-cat]:has-text("المشروبات الغازية") >> nth=0 >> span', 'اضغط <b>الصنف</b> أول', { after: 1200 });
+    await t.click('#addProductBtn', '<b>+ إضافة منتج</b>', { after: 1200 });
+    await t.point('#prodCategorySelect', 'الصنف جاهز ✔', { ms: 2400 });
+    await t.type('#prodBarcodeInput', '6260000000201', 'امسح الباركود — القارئ ينقلك للاسم وحده', { delay: 35 });
+    await page.keyboard.press('Enter');
+    await t.type('#prodNameInput', 'عصير مانجو 1 لتر', 'الاسم');
+    await t.type('#prodPriceInput', '1750', 'السعر');
+    await t.type('#prodStockInput', '48', 'الكمية');
+    await t.click('#prodSaveNextBtn', '<b>حفظ وإضافة غيره</b>', { after: 1500 });
+    await t.say('انحفظ ✔ والنافذة فارغة وجاهزة للمادة اللي بعدها — بنفس الصنف', { ms: 3600 });
+    await t.type('#prodBarcodeInput', '6260000000218', 'المادة الثانية…', { delay: 35 });
+    await page.keyboard.press('Enter');
+    await t.type('#prodNameInput', 'عصير برتقال 1 لتر', null);
+    await t.type('#prodPriceInput', '1750', null);
+    await t.type('#prodStockInput', '48', null);
+    await t.click('#productForm button[data-after="close"]', 'آخر مادة: <b>حفظ</b> وتنسد النافذة', { after: 1500 });
+    await t.type('#prodSearchInput', 'عصير', 'وهاي المواد الجديدة بالصنف ✔');
+    await sleep(1500);
+    await t.clear();
+    await t.card(outro('الإدخال السريع ✔', ['باركود جديد يتضاف وقت البيع', 'الصنف ينختار وحده', 'حفظ وإضافة غيره', 'Enter ينقلك للخانة اللي بعدها']), 4500);
   }
 };
 
