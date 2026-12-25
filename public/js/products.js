@@ -140,9 +140,9 @@ function drawManageProducts() {
         <td>${imgHtml}</td>
         <td><code>${escapeHtml(p.barcode)}</code></td>
         <td><strong>${escapeHtml(p.name)}</strong></td>
-        <td>${fmt(p.price)}${Number(p.by_weight) ? '<div class="per-kg-tag">بالكيلو</div>' : ''}</td>
+        <td>${fmt(p.price)}${Number(p.by_weight) ? '<div class="per-kg-tag">بالكيلو</div>' : ''}${packTagHtml(p)}</td>
         <td>${fmt(p.cost)}</td>
-        <td><strong>${fmtQty(p.stock, Number(p.by_weight) === 1)}</strong></td>
+        <td><strong>${fmtQty(p.stock, Number(p.by_weight) === 1)}</strong>${packStockHtml(p)}</td>
         <td>${expiryBadgeHtml(p.expiry_date)}</td>
         <td>
           <div class="icon-actions">
@@ -200,10 +200,20 @@ function drawManageProducts() {
       if (!p) return;
       document.getElementById('adjustProdId').value = p.id;
       document.getElementById('adjustProdName').textContent = p.name;
-      document.getElementById('adjustTypeSelect').value = 'adjustment';
+      document.getElementById('adjustTypeSelect').value = 'purchase';
       document.getElementById('adjustQtyInput').value = '';
       document.getElementById('adjustReasonInput').value = '';
+      // receiving 10 cartons of 20: pick the carton and type 10
+      const unitSel = document.getElementById('adjustUnitSelect');
+      const packs = (p.variants || []).filter((v) => Number(v.pack_qty) > 1);
+      unitSel.innerHTML = `<option value="1">${Number(p.by_weight) === 1 ? 'كيلو' : 'قطعة'}</option>` +
+        packs.map((v) => `<option value="${v.pack_qty}">${escapeHtml(v.name)} (${v.pack_qty})</option>`).join('');
+      unitSel.value = packs.length ? String(packs.find((v) => !/^نص /.test(v.name))?.pack_qty || packs[0].pack_qty) : '1';
+      unitSel.closest('.stock-unit-row').classList.toggle('single', !packs.length);
+      document.getElementById('adjustProdId').dataset.stock = p.stock;
+      refreshAdjustHint();
       openModal('stockAdjustModal');
+      setTimeout(() => document.getElementById('adjustQtyInput').focus(), 60);
     });
   });
 
@@ -300,6 +310,19 @@ function openProductFormModal(product = null) {
   document.getElementById('prodExpiryInput').value = product?.expiry_date || '';
   document.getElementById('prodByWeightInput').checked = Number(product?.by_weight) === 1;
   populateProductDropdowns(product?.category_id || '', product?.supplier_id || '');
+  // v2.11 big unit (carton / tray) = the product's first pack variant; "نص ..." = its half
+  const packs = (product?.variants || []).filter((v) => Number(v.pack_qty) > 0);
+  const mainPack = packs.find((v) => !/^نص /.test(v.name)) || null;
+  const halfPack = packs.find((v) => v !== mainPack && /^نص /.test(v.name)) || null;
+  document.getElementById('prodPackName').value = mainPack ? mainPack.name : '';
+  document.getElementById('prodPackQty').value = mainPack ? mainPack.pack_qty : '';
+  document.getElementById('prodPackPrice').value = mainPack && Number(mainPack.price) > 0 ? mainPack.price : '';
+  document.getElementById('prodPackBarcode').value = mainPack ? (mainPack.barcode || '') : '';
+  document.getElementById('prodPackHalf').checked = Boolean(halfPack);
+  document.getElementById('prodPackHalfPrice').value = halfPack && Number(halfPack.price) > 0 ? halfPack.price : '';
+  document.getElementById('prodPackBox').open = Boolean(mainPack);
+  document.getElementById('prodStockUnit').value = 'piece';
+  refreshPackHints();
 
   const preview = document.getElementById('prodImgPreview');
   if (product && product.image) {
@@ -321,10 +344,56 @@ function resetProductFormForNext() {
   const keepCat = document.getElementById('prodCategorySelect').value;
   const keepSup = document.getElementById('prodSupplierSelect').value;
   const keepOpen = document.getElementById('prodMoreOpts').open;
+  const keepPack = ['prodPackName', 'prodPackQty'].map((id) => document.getElementById(id).value);
+  const keepPackOpen = document.getElementById('prodPackBox').open;
+  const keepUnit = document.getElementById('prodStockUnit').value;
   openProductFormModal(null);
+  // the next product usually comes in the same kind of carton
+  if (keepPackOpen && keepPack[1]) {
+    document.getElementById('prodPackName').value = keepPack[0];
+    document.getElementById('prodPackQty').value = keepPack[1];
+    document.getElementById('prodPackBox').open = true;
+    document.getElementById('prodStockUnit').value = keepUnit;
+    refreshPackHints();
+  }
   document.getElementById('prodCategorySelect').value = keepCat;
   document.getElementById('prodSupplierSelect').value = keepSup;
   document.getElementById('prodMoreOpts').open = keepOpen;
+}
+
+// pieces in one big unit as typed in the form (0 = none)
+function formPackQty() {
+  const q = Number(document.getElementById('prodPackQty').value) || 0;
+  return q > 1 ? q : 0;
+}
+
+function refreshPackHints() {
+  const packQty = formPackQty();
+  const packName = document.getElementById('prodPackName').value.trim() || 'كرتونة';
+  const unitSel = document.getElementById('prodStockUnit');
+  const packOpt = document.getElementById('prodStockUnitPack');
+  packOpt.hidden = !packQty;
+  packOpt.textContent = packName;
+  if (!packQty && unitSel.value === 'pack') unitSel.value = 'piece';
+  document.getElementById('prodPackHalfRow').classList.toggle('hidden', !document.getElementById('prodPackHalf').checked);
+
+  const price = Number(document.getElementById('prodPriceInput').value) || 0;
+  const packHint = document.getElementById('prodPackHint');
+  if (packQty) {
+    const full = Number(document.getElementById('prodPackPrice').value) || roundMoney(price * packQty);
+    let t = `الـ${packName} = ${packQty} قطعة بـ ${fmt(full)}`;
+    if (document.getElementById('prodPackHalf').checked) {
+      const halfPrice = Number(document.getElementById('prodPackHalfPrice').value) || roundMoney(price * packQty / 2);
+      t += ` • نص ${packName} = ${packQty / 2} قطعة بـ ${fmt(halfPrice)}`;
+    }
+    packHint.textContent = t + ' — وبالبيع تكدر تبيع قطعة أو بالمبلغ هم';
+  } else packHint.textContent = '';
+
+  const stockVal = Number(document.getElementById('prodStockInput').value) || 0;
+  const stockHint = document.getElementById('prodStockHint');
+  stockHint.textContent = unitSel.value === 'pack' && packQty && stockVal
+    ? `= ${fmtQty(stockVal * packQty)} قطعة بالمخزن`
+    : (packQty && stockVal ? `= ${Math.floor(stockVal / packQty)} ${packName} و ${fmtQty(stockVal % packQty)} قطعة` : '');
 }
 
 async function openProductDetails(productId) {
@@ -341,8 +410,8 @@ async function openProductDetails(productId) {
         <tr>
           <td>${escapeHtml(v.name)}</td>
           <td>${escapeHtml(v.barcode || '-')}</td>
-          <td>${fmt(v.price)}</td>
-          <td>${v.stock}</td>
+          <td>${Number(v.pack_qty) > 0 && !(Number(v.price) > 0) ? fmt(roundMoney(Number(data.product.price) * Number(v.pack_qty))) : fmt(v.price)}</td>
+          <td>${Number(v.pack_qty) > 0 ? `${v.pack_qty} قطعة` : v.stock}</td>
           <td><button class="btn btn-danger btn-sm" data-del-var="${v.id}">حذف</button></td>
         </tr>
       `).join('');
@@ -495,6 +564,15 @@ document.addEventListener('DOMContentLoaded', () => {
     if (next.select) next.select();
   });
 
+  ['prodPackName', 'prodPackQty', 'prodPackPrice', 'prodPackHalf', 'prodPackHalfPrice', 'prodPriceInput', 'prodStockInput', 'prodStockUnit']
+    .forEach((id) => {
+      const el = document.getElementById(id);
+      el.addEventListener('input', refreshPackHints);
+      el.addEventListener('change', refreshPackHints);
+    });
+  document.getElementById('adjustQtyInput').addEventListener('input', refreshAdjustHint);
+  document.getElementById('adjustUnitSelect').addEventListener('change', refreshAdjustHint);
+
   document.getElementById('prodImageInput').addEventListener('change', (e) => {
     const file = e.target.files[0];
     if (file) {
@@ -514,7 +592,16 @@ document.addEventListener('DOMContentLoaded', () => {
     fd.append('supplier_id', document.getElementById('prodSupplierSelect').value);
     fd.append('price', document.getElementById('prodPriceInput').value);
     fd.append('cost', document.getElementById('prodCostInput').value);
-    fd.append('stock', document.getElementById('prodStockInput').value || '0');
+    const packQty = formPackQty();
+    const rawStock = Number(document.getElementById('prodStockInput').value) || 0;
+    const inPacks = document.getElementById('prodStockUnit').value === 'pack' && packQty;
+    fd.append('stock', String(inPacks ? Math.round(rawStock * packQty * 10000) / 10000 : rawStock));
+    fd.append('pack_qty', packQty ? String(packQty) : '0');
+    fd.append('pack_name', document.getElementById('prodPackName').value.trim());
+    fd.append('pack_price', document.getElementById('prodPackPrice').value || '0');
+    fd.append('pack_barcode', document.getElementById('prodPackBarcode').value.trim());
+    fd.append('pack_half', document.getElementById('prodPackHalf').checked ? '1' : '0');
+    fd.append('pack_half_price', document.getElementById('prodPackHalfPrice').value || '0');
     fd.append('min_stock', document.getElementById('prodMinStockInput').value || '5');
     fd.append('expiry_date', document.getElementById('prodExpiryInput').value || '');
     fd.append('by_weight', document.getElementById('prodByWeightInput').checked ? '1' : '0');
@@ -569,7 +656,7 @@ document.addEventListener('DOMContentLoaded', () => {
         method: 'POST',
         body: JSON.stringify({
           type: document.getElementById('adjustTypeSelect').value,
-          quantity: Number(document.getElementById('adjustQtyInput').value),
+          quantity: Math.round(Number(document.getElementById('adjustQtyInput').value) * (Number(document.getElementById('adjustUnitSelect').value) || 1) * 10000) / 10000,
           reason: document.getElementById('adjustReasonInput').value.trim()
         })
       });
@@ -612,3 +699,30 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 });
+
+// v2.11: "10 cartons" → "= 200 pieces" under the quantity box
+function refreshAdjustHint() {
+  const per = Number(document.getElementById('adjustUnitSelect').value) || 1;
+  const q = Number(document.getElementById('adjustQtyInput').value) || 0;
+  const hint = document.getElementById('adjustQtyHint');
+  const now = Number(document.getElementById('adjustProdId').dataset.stock) || 0;
+  hint.textContent = per > 1 && q ? `= ${fmtQty(q * per)} قطعة (الموجود هسه ${fmtQty(now)})` : (q ? `الموجود هسه ${fmtQty(now)}` : '');
+}
+
+function mainPackOf(p) {
+  const packs = (p.variants || []).filter((v) => Number(v.pack_qty) > 1);
+  return packs.find((v) => !/^نص /.test(v.name)) || packs[0] || null;
+}
+function packTagHtml(p) {
+  const v = mainPackOf(p);
+  if (!v) return '';
+  const price = Number(v.price) > 0 ? Number(v.price) : roundMoney(Number(p.price) * Number(v.pack_qty));
+  return `<div class="per-kg-tag">${escapeHtml(v.name)} ${v.pack_qty}: ${fmt(price)}</div>`;
+}
+function packStockHtml(p) {
+  const v = mainPackOf(p);
+  if (!v || !(Number(p.stock) > 0)) return '';
+  const n = Math.floor(Number(p.stock) / Number(v.pack_qty));
+  const rest = Math.round((Number(p.stock) - n * Number(v.pack_qty)) * 10000) / 10000;
+  return `<div class="per-kg-tag">${n} ${escapeHtml(v.name)}${rest ? ` + ${fmtQty(rest)}` : ''}</div>`;
+}

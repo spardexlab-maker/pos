@@ -268,7 +268,7 @@ function drawPosProducts() {
       : '';
     const lowClass = Number(p.stock) <= Number(p.min_stock) ? 'low' : '';
     const varBadge = (p.variants && p.variants.length > 0)
-      ? `<span class="badge badge-warning" style="margin-bottom:4px;">${p.variants.length} خيارات</span>` : '';
+      ? `<span class="badge badge-warning" style="margin-bottom:4px;">${hasPackUnits(p) ? 'قطعة • ' + escapeHtml(p.variants.filter(isPackVariant).map((v) => v.name).join(' • ')) : p.variants.length + ' خيارات'}</span>` : '';
     return `
       <div class="product-card" data-prod-id="${p.id}" style="--hue:${productHue(p)}">
         ${imgHtml}
@@ -326,25 +326,86 @@ function drawPosProducts() {
   });
 }
 
+// v2.11 packaging units: a variant with pack_qty > 0 is a bigger unit of the same product
+// (carton of 20, egg tray of 30). Its price defaults to piece price × pieces.
+const isPackVariant = (v) => Number(v && v.pack_qty) > 0;
+const packPrice = (product, v) => Number(v.price) > 0 ? Number(v.price) : roundMoney(Number(product.price) * Number(v.pack_qty));
+function hasPackUnits(product) { return (product.variants || []).some(isPackVariant); }
+
+let pickerProduct = null;
 function openVariantPicker(product) {
-  document.getElementById('variantPickerTitle').textContent = `اختر خيار: ${product.name}`;
+  pickerProduct = product;
+  const packs = hasPackUnits(product);
+  document.getElementById('variantPickerTitle').textContent = packs ? `${product.name} — شكد يريد؟` : `اختر خيار: ${product.name}`;
   const list = document.getElementById('variantPickerList');
-  list.innerHTML = product.variants.map((v) => `
+  const cards = [];
+  if (packs) {
+    cards.push(`
+    <div class="variant-pick-card" data-pick-var="">
+      <div style="font-weight:800; margin-bottom:4px;">قطعة واحدة</div>
+      <div style="font-size:12px; color:var(--muted); margin-bottom:4px;">الموجود: ${fmtQty(product.stock)} قطعة</div>
+      <div style="font-weight:800; color:var(--success);">${fmt(product.price)}</div>
+    </div>`);
+  }
+  for (const v of product.variants || []) {
+    const pack = isPackVariant(v);
+    const stockTxt = pack ? `${v.pack_qty} قطعة • الموجود: ${Math.floor((Number(product.stock) || 0) / Number(v.pack_qty))}` : `مخزون: ${v.stock}`;
+    cards.push(`
     <div class="variant-pick-card" data-pick-var="${v.id}">
       <div style="font-weight:800; margin-bottom:4px;">${escapeHtml(v.name)}</div>
-      <div style="font-size:12px; color:var(--muted); margin-bottom:4px;">مخزون: ${v.stock}</div>
-      <div style="font-weight:800; color:var(--success);">${fmt(v.price)}</div>
-    </div>
-  `).join('');
+      <div style="font-size:12px; color:var(--muted); margin-bottom:4px;">${stockTxt}</div>
+      <div style="font-weight:800; color:var(--success);">${fmt(pack ? packPrice(product, v) : v.price)}</div>
+    </div>`);
+  }
+  list.innerHTML = cards.join('');
 
   list.querySelectorAll('[data-pick-var]').forEach((el) => {
     el.addEventListener('click', () => {
-      const v = product.variants.find((x) => String(x.id) === el.dataset.pickVar);
-      if (v) addToCart(product, v);
+      if (!el.dataset.pickVar) addToCart(product);
+      else {
+        const v = product.variants.find((x) => String(x.id) === el.dataset.pickVar);
+        if (v) addToCart(product, v);
+      }
       closeModal('variantPickerModal');
     });
   });
+  // selling by amount: 1000 dinars of eggs at 250 = 4 eggs
+  const amountForm = document.getElementById('variantAmountForm');
+  amountForm.classList.toggle('hidden', !(packs && Number(product.price) > 0));
+  document.getElementById('variantAmountInput').value = '';
+  document.getElementById('variantAmountHint').textContent = '';
   openModal('variantPickerModal');
+}
+
+function piecesForAmount(product, amount) {
+  const price = Number(product.price) || 0;
+  if (!(price > 0) || !(amount > 0)) return 0;
+  return Math.floor(amount / price + 1e-9);
+}
+
+function initAmountPicker() {
+  const form = document.getElementById('variantAmountForm');
+  const input = document.getElementById('variantAmountInput');
+  const hint = document.getElementById('variantAmountHint');
+  if (!form) return;
+  input.addEventListener('input', () => {
+    const p = pickerProduct; if (!p) return;
+    const amount = Number(input.value) || 0;
+    const n = piecesForAmount(p, amount);
+    if (!amount) { hint.textContent = ''; return; }
+    if (!n) { hint.textContent = `المبلغ أقل من سعر القطعة (${fmt(p.price)})`; return; }
+    const total = roundMoney(n * Number(p.price));
+    hint.innerHTML = `= <b>${n}</b> قطعة بـ <b>${fmt(total)}</b>${total < amount ? ` (الباقي ${fmt(roundMoney(amount - total))})` : ''}`;
+  });
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const p = pickerProduct; if (!p) return;
+    const n = piecesForAmount(p, Number(input.value) || 0);
+    if (!n) { showToast('اكتب مبلغ أكبر من سعر القطعة', 'error'); return; }
+    closeModal('variantPickerModal');
+    addToCart(p, null, n);
+    document.getElementById('posSearchInput')?.focus();
+  });
 }
 
 const roundKg = (q) => Math.round(q * 10000) / 10000; // same precision as roundQty in server.js
@@ -365,8 +426,8 @@ function addToCart(product, variant = null, qty = null) {
       key,
       product_id: product.id,
       variant_id: variant ? variant.id : null,
-      name: variant ? `${product.name} (${variant.name})` : product.name,
-      price: variant ? Number(variant.price) : Number(product.price),
+      name: variant ? (isPackVariant(variant) ? `${product.name} - ${variant.name} (${variant.pack_qty} قطعة)` : `${product.name} (${variant.name})`) : product.name,
+      price: variant ? (isPackVariant(variant) ? packPrice(product, variant) : Number(variant.price)) : Number(product.price),
       quantity: add,
       byWeight
     });
@@ -608,6 +669,7 @@ document.addEventListener('DOMContentLoaded', () => {
   initPosTabs();
   initWeightModal();
   initQuickAdd();
+  initAmountPicker();
 
   const searchInput = document.getElementById('posSearchInput');
   let searchTimer = null;

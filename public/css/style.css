@@ -2343,3 +2343,18 @@ details.more-opts > summary { cursor: pointer; font-weight: 700; color: var(--pr
 details.more-opts[open] > summary { margin-bottom: 10px; }
 .form-actions-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .form-actions-row .btn { min-height: 48px; font-size: 16px; }
+
+/* v2.11 packaging units: sell by amount in the unit picker */
+.pick-amount { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--border, #d0d7e2); }
+.pick-amount label { display: block; margin-bottom: 6px; font-weight: 600; }
+.pick-amount-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.pick-amount-row .btn { min-height: 48px; font-size: 16px; padding: 0 22px; }
+.pick-amount-hint { margin-top: 8px; min-height: 22px; color: var(--success, #16a34a); font-size: 15px; }
+.pack-box { border: 1px solid var(--border, #d0d7e2); border-radius: 10px; padding: 10px 12px; margin: 4px 0 14px; background: rgba(0, 112, 252, 0.04); }
+.pack-box > summary { cursor: pointer; font-weight: 700; color: var(--primary, #0070FC); padding: 4px 0; }
+.pack-box[open] > summary { margin-bottom: 10px; }
+.stock-unit-row { display: grid; grid-template-columns: 1fr auto; gap: 6px; }
+.stock-unit-row select { width: auto; min-width: 110px; }
+.unit-hint { font-size: 12px; color: var(--muted, #64748b); margin-top: 4px; min-height: 16px; }
+.stock-unit-row.single { grid-template-columns: 1fr; }
+.stock-unit-row.single select { display: none; }

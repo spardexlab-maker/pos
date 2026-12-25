@@ -1,12 +1,12 @@
 # CLAUDE.md — Project Handoff & Engineering Guide
 
-This file provides complete context for **Claude** (or any developer) taking over **Spardex Cashier Pro** (`v2.10.3`) by **Spardex Lab LLC**.
+This file provides complete context for **Claude** (or any developer) taking over **Spardex Cashier Pro** (`v2.11.0`) by **Spardex Lab LLC**.
 
 ---
 
 ## 1. Brand & Company Identity
 - **App Name:** `Spardex Cashier Pro`
-- **Version:** `2.10.3`
+- **Version:** `2.11.0`
 - **Company:** `Spardex Lab LLC` (`شركة سباردكس لاب للحلول البرمجية`)
 - **Tagline:** `برمجيات تُبنى بعناية` / `Software, thoughtfully built.`
 - **Website:** `https://www.spardexlab.site/`
@@ -48,7 +48,7 @@ This file provides complete context for **Claude** (or any developer) taking ove
   3. `categories`
   4. `suppliers`
   5. `products` (includes `min_stock`, `expiry_date`, `image`)
-  6. `product_variants`
+  6. `product_variants` (v2.11: `pack_qty`)
   7. `stock_movements`
   8. `sales` (includes `paid_amount`, `change_amount`, `status`: `مكتمل` / `مرتجع جزئي` / `مرتجع كلي`)
   9. `sale_items` (includes `returned_qty`)
@@ -118,6 +118,11 @@ This file provides complete context for **Claude** (or any developer) taking ove
 2. ~~Bundle `Chart.js` & `JsBarcode` locally~~ (done in v2.3.0). ~~Multi-terminal LAN mode~~ (done in v2.3.0).
 3. **Customers & Credit/Debt Ledger (`العملاء والديون / الآجل`):** Credit sales, partial/full debt repayments, payment receipts, customer statements.
 5. **Dual Currency (`IQD + USD`)** with daily exchange rate.
+
+### v2.11.0 packaging units (carton / egg tray)
+- `product_variants.pack_qty` (> 0 = a bigger unit of the same product: carton of 20, tray of 30; 0 = old-style size with its own stock). Pack variants keep `stock = 0`: stock lives on the product **in pieces**. Selling one takes `quantity × pack_qty` from `products.stock`; `sale_items.pack_qty` (default 1) stores it so returns put the pieces back. Price 0 = piece price × pack_qty; unit cost = product cost × pack_qty.
+- Product form: `pack_name`, `pack_qty`, `pack_price`, `pack_barcode`, `pack_half`, `pack_half_price` → `savePrimaryPack()` (server.js) upserts the first pack variant and an optional half (`نص <name>`). Sending `pack_qty` ≤ 1 removes them; omitting `pack_qty` leaves them alone. Pack barcodes must not clash with any product/variant barcode.
+- UI: `#prodPackBox`, `#prodStockUnit` (stock typed in packs), `#adjustUnitSelect` (receiving in cartons, default type "purchase"); POS `openVariantPicker` shows "قطعة واحدة" + packs and `#variantAmountForm` (sell by amount = floor(amount / piece price) pieces).
 
 ### v2.10.3 receipt width notes
 - Thermal printers print only part of the roll (XP-Q260: 72 mm of 80 mm; 48 mm of 58 mm). Receipts were drawn full paper width and RTL lines lost their start on the right. `buildPrintDocument` (api.js) sets `--print-width` = 72/48 mm minus `printer.printNarrow` (0/4/8, per terminal, `#prnNarrow`); `print.css` gives `body` that width at the left edge. The browser-dialog path (`#receiptPrintArea`, style.css) uses 72 mm too.

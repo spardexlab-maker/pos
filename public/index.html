@@ -773,6 +773,14 @@
       </div>
       <div class="modal-body">
         <div id="variantPickerList" class="variant-pick-list"></div>
+        <form id="variantAmountForm" class="pick-amount hidden" autocomplete="off">
+          <label>أو بيع <b>بالمبلغ</b> (مثلاً 1000 دينار):</label>
+          <div class="pick-amount-row">
+            <input type="number" id="variantAmountInput" class="form-control input-lg" min="0" step="any" inputmode="decimal" placeholder="المبلغ" />
+            <button type="submit" class="btn btn-success">إضافة</button>
+          </div>
+          <div id="variantAmountHint" class="pick-amount-hint"></div>
+        </form>
       </div>
     </div>
   </div>
@@ -895,14 +903,57 @@
           </div>
           <div class="two-col">
             <div class="form-group">
-              <label>سعر البيع</label>
+              <label>سعر البيع <small class="text-muted">(للقطعة الوحدة)</small></label>
               <input type="number" step="any" min="0" id="prodPriceInput" class="form-control" required inputmode="decimal" />
             </div>
             <div class="form-group">
               <label>الكمية الموجودة</label>
-              <input type="number" step="any" id="prodStockInput" class="form-control" value="0" inputmode="decimal" />
+              <div class="stock-unit-row">
+                <input type="number" step="any" id="prodStockInput" class="form-control" value="0" inputmode="decimal" />
+                <select id="prodStockUnit" class="form-control" title="الكمية بالقطعة أو بالكرتونة">
+                  <option value="piece">قطعة</option>
+                  <option value="pack" id="prodStockUnitPack" hidden>كرتونة</option>
+                </select>
+              </div>
+              <div class="unit-hint" id="prodStockHint"></div>
             </div>
           </div>
+          <details class="pack-box" id="prodPackBox">
+            <summary>📦 يجي بكرتونة أو طبقة؟ (اختياري)</summary>
+            <div class="two-col">
+              <div class="form-group">
+                <label>اسم الوحدة الكبيرة</label>
+                <input type="text" id="prodPackName" class="form-control" list="packNameList" placeholder="كرتونة / طبقة / باكيت" />
+                <datalist id="packNameList">
+                  <option value="كرتونة"></option><option value="طبقة"></option><option value="باكيت"></option>
+                  <option value="شدّة"></option><option value="درزن"></option><option value="كيس"></option>
+                </datalist>
+              </div>
+              <div class="form-group">
+                <label>كم قطعة بيها؟</label>
+                <input type="number" step="any" min="0" id="prodPackQty" class="form-control" inputmode="decimal" placeholder="مثلاً 20 أو 30" />
+              </div>
+            </div>
+            <div class="two-col">
+              <div class="form-group">
+                <label>سعر بيعها كاملة</label>
+                <input type="number" step="any" min="0" id="prodPackPrice" class="form-control" inputmode="decimal" placeholder="فارغ = سعر القطعة × العدد" />
+              </div>
+              <div class="form-group">
+                <label>باركود الكرتونة <small class="text-muted">(إذا عليها)</small></label>
+                <input type="text" id="prodPackBarcode" class="form-control" placeholder="اختياري" />
+              </div>
+            </div>
+            <label class="checkbox-row" style="margin-bottom:8px;">
+              <input type="checkbox" id="prodPackHalf" />
+              <span>نبيع <b>نصها</b> هم (مثل نص طبقة بيض)</span>
+            </label>
+            <div class="form-group hidden" id="prodPackHalfRow">
+              <label>سعر النص</label>
+              <input type="number" step="any" min="0" id="prodPackHalfPrice" class="form-control" inputmode="decimal" placeholder="فارغ = سعر القطعة × نص العدد" />
+            </div>
+            <div class="unit-hint" id="prodPackHint"></div>
+          </details>
           <div class="two-col">
             <div class="form-group">
               <label>سعر الشراء <small class="text-muted">(لحساب الربح)</small></label>
@@ -1029,8 +1080,8 @@
           <div class="form-group">
             <label>نوع الحركة</label>
             <select id="adjustTypeSelect" class="form-control">
+              <option value="purchase">وصلت بضاعة / شراء (إضافة)</option>
               <option value="adjustment">تسوية (تعديل مباشر)</option>
-              <option value="purchase">شراء (إضافة)</option>
               <option value="return">مرتجع (إضافة)</option>
               <option value="damaged">تالف (خصم)</option>
               <option value="lost">فقدان (خصم)</option>
@@ -1038,7 +1089,13 @@
           </div>
           <div class="form-group">
             <label>الكمية (موجب للزيادة، سالب للخصم)</label>
-            <input type="number" step="1" id="adjustQtyInput" class="form-control" required />
+            <div class="stock-unit-row">
+              <input type="number" step="any" id="adjustQtyInput" class="form-control" required inputmode="decimal" />
+              <select id="adjustUnitSelect" class="form-control">
+                <option value="1">قطعة</option>
+              </select>
+            </div>
+            <div class="unit-hint" id="adjustQtyHint"></div>
           </div>
           <div class="form-group">
             <label>ملاحظات / سبب التعديل</label>

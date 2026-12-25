@@ -264,6 +264,12 @@ function initDatabase() {
   // v2.7.0 — products sold by weight (price is per kilogram, quantity is in kg)
   ensureColumn(conn, 'products', 'by_weight', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(conn, 'sale_items', 'unit', "TEXT NOT NULL DEFAULT ''");
+  // v2.11: packaging units. A variant with pack_qty > 0 is a bigger unit of the same product
+  // (carton = 20 pieces, egg tray = 30): it has its own price/barcode, and selling it takes
+  // pack_qty pieces from the product's stock. pack_qty 0 = an old-style size with its own stock.
+  ensureColumn(conn, 'product_variants', 'pack_qty', 'REAL NOT NULL DEFAULT 0');
+  // pieces of the product in one unit of the sale line (1 for a piece, 20 for a carton of 20)
+  ensureColumn(conn, 'sale_items', 'pack_qty', 'REAL NOT NULL DEFAULT 1');
 
   // Default settings
   const defaultSettings = {

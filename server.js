@@ -625,6 +625,43 @@ function roundMoney(x, settings) {
 // 4 decimals: "1000 dinars of nuts at 15,750/kg" = 0.0635 kg charges exactly 1000
 const roundQty = (q) => Math.round(q * 10000) / 10000;
 
+// v2.11: the product form's "big unit" (carton / tray): the first pack variant of the product.
+// Body fields pack_name, pack_qty, pack_price, pack_barcode; sent empty → that unit is removed.
+// Returns an error text, or ''.
+function savePrimaryPack(db, productId, body) {
+  if (!body || !Object.prototype.hasOwnProperty.call(body, 'pack_qty')) return '';
+  const name = String(body.pack_name || '').trim();
+  const qty = roundQty(Number(body.pack_qty) || 0);
+  const price = Number(body.pack_price) || 0;
+  const code = String(body.pack_barcode || '').trim();
+  const cur = db.prepare('SELECT * FROM product_variants WHERE product_id = ? AND pack_qty > 0 ORDER BY id ASC LIMIT 1').get(productId);
+  const half = db.prepare("SELECT * FROM product_variants WHERE product_id = ? AND pack_qty > 0 AND id <> ? AND name LIKE 'نص %' ORDER BY id ASC LIMIT 1").get(productId, cur ? cur.id : 0);
+  if (!(qty > 1)) {
+    if (cur) db.prepare('DELETE FROM product_variants WHERE id = ?').run(cur.id);
+    if (half) db.prepare('DELETE FROM product_variants WHERE id = ?').run(half.id);
+    return '';
+  }
+  if (code) {
+    const clash = db.prepare('SELECT 1 FROM products WHERE barcode = ?').get(code) ||
+      db.prepare('SELECT 1 FROM product_variants WHERE barcode = ? AND id <> ?').get(code, cur ? cur.id : 0);
+    if (clash) return 'باركود الكرتونة مستخدم لمنتج آخر';
+  }
+  if (cur) db.prepare('UPDATE product_variants SET name = ?, pack_qty = ?, price = ?, barcode = ?, stock = 0 WHERE id = ?').run(name || 'كرتونة', qty, price, code, cur.id);
+  else db.prepare('INSERT INTO product_variants (product_id, name, barcode, price, stock, pack_qty) VALUES (?, ?, ?, ?, 0, ?)').run(productId, name || 'كرتونة', code, price, qty);
+  // optional half unit (half a tray of eggs = 15)
+  const wantHalf = String(body.pack_half) === '1' || String(body.pack_half) === 'true';
+  const halfQty = roundQty(qty / 2);
+  if (wantHalf && halfQty >= 1) {
+    const halfName = `نص ${name || 'كرتونة'}`;
+    const halfPrice = Number(body.pack_half_price) || 0;
+    if (half) db.prepare('UPDATE product_variants SET name = ?, pack_qty = ?, price = ?, stock = 0 WHERE id = ?').run(halfName, halfQty, halfPrice, half.id);
+    else db.prepare("INSERT INTO product_variants (product_id, name, barcode, price, stock, pack_qty) VALUES (?, ?, '', ?, 0, ?)").run(productId, halfName, halfPrice, halfQty);
+  } else if (half) {
+    db.prepare('DELETE FROM product_variants WHERE id = ?').run(half.id);
+  }
+  return '';
+}
+
 // Label-scale barcode: <prefix 2><item code 5><weight in grams | price 5><check 1>
 function parseScaleBarcode(code, settings) {
   if (String(settings.scale_enabled) === 'false') return null;
@@ -774,6 +811,11 @@ app.post('/api/products', requireAuth, requirePermission('products'), upload.sin
       String(by_weight) === 'true' || String(by_weight) === '1' ? 1 : 0
     );
     const productId = info.lastInsertRowid;
+    const packErr = savePrimaryPack(db, productId, req.body);
+    if (packErr) {
+      db.prepare('DELETE FROM products WHERE id = ?').run(productId);
+      return res.status(400).json({ error: packErr });
+    }
 
     if (numStock !== 0) {
       db.prepare(`
@@ -818,6 +860,8 @@ app.put('/api/products/:id', requireAuth, requirePermission('products'), upload.
       byWeight,
       existing.id
     );
+    const packErr = savePrimaryPack(db, existing.id, req.body);
+    if (packErr) return res.status(400).json({ error: packErr });
 
     if (newStock !== existing.stock) {
       const diff = newStock - existing.stock;
@@ -880,12 +924,18 @@ app.get('/api/products/:id/details', requireAuth, (req, res) => {
 
 app.post('/api/products/:id/variants', requireAuth, requirePermission('products'), (req, res) => {
   const db = getDb();
-  const { name, barcode, price, stock } = req.body || {};
+  const { name, barcode, price, stock, pack_qty } = req.body || {};
   if (!name || !String(name).trim()) return res.status(400).json({ error: 'وصف المتغير مطلوب' });
+  if (!db.prepare('SELECT id FROM products WHERE id = ?').get(Number(req.params.id) || 0)) return res.status(404).json({ error: 'المنتج غير موجود' });
+  const pack = Math.max(0, roundQty(Number(pack_qty) || 0));
+  const code = String(barcode || '').trim();
+  if (code && (db.prepare('SELECT 1 FROM products WHERE barcode = ?').get(code) || db.prepare('SELECT 1 FROM product_variants WHERE barcode = ?').get(code))) {
+    return res.status(400).json({ error: 'الباركود مستخدم لمنتج آخر بالفعل' });
+  }
   const info = db.prepare(`
-    INSERT INTO product_variants (product_id, name, barcode, price, stock)
-    VALUES (?, ?, ?, ?, ?)
-  `).run(req.params.id, String(name).trim(), String(barcode || '').trim(), Number(price) || 0, Number(stock) || 0);
+    INSERT INTO product_variants (product_id, name, barcode, price, stock, pack_qty)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `).run(Number(req.params.id), String(name).trim(), code, Number(price) || 0, pack > 0 ? 0 : (Number(stock) || 0), pack);
   res.status(201).json(db.prepare('SELECT * FROM product_variants WHERE id = ?').get(info.lastInsertRowid));
 });
 
@@ -947,16 +997,26 @@ app.post('/api/sales', requireAuth, requirePermission('pos'), (req, res) => {
     let displayName = prod.name;
     let barcode = prod.barcode;
     let variantId = null;
+    let packQty = 1; // pieces of the product taken from stock per unit sold
 
     if (item.variant_id) {
       const v = db.prepare('SELECT * FROM product_variants WHERE id = ? AND product_id = ?').get(Number(item.variant_id) || 0, prod.id);
       if (v) {
         variantId = v.id;
-        unitPrice = Number(v.price) || unitPrice;
-        displayName = `${prod.name} (${v.name})`;
+        const pack = Number(v.pack_qty) || 0;
+        if (pack > 0) {
+          packQty = pack;
+          unitPrice = Number(v.price) || roundMoney(unitPrice * pack, moneySettings);
+          unitCost = Math.round(unitCost * pack * 100) / 100;
+          displayName = `${prod.name} - ${v.name} (${pack} قطعة)`;
+        } else {
+          unitPrice = Number(v.price) || unitPrice;
+          displayName = `${prod.name} (${v.name})`;
+        }
         barcode = v.barcode || barcode;
       }
     }
+    if (qty * packQty > MAX_LINE_QTY) return res.status(400).json({ error: `كمية غير منطقية (${qty}). تأكد من الكمية قبل البيع.` });
 
     const lineTotal = roundMoney(unitPrice * qty, moneySettings);
     subtotal += lineTotal;
@@ -970,7 +1030,8 @@ app.post('/api/sales', requireAuth, requirePermission('pos'), (req, res) => {
       category_id: prod.category_id,
       category_name: prod.category_name || 'غير مصنف',
       quantity: qty,
-      unit: Number(prod.by_weight) ? 'كغم' : '',
+      pack_qty: packQty,
+      unit: Number(prod.by_weight) && !variantId ? 'كغم' : '',
       unit_price: unitPrice,
       unit_cost: unitCost,
       line_total: lineTotal
@@ -1011,9 +1072,10 @@ app.post('/api/sales', requireAuth, requirePermission('pos'), (req, res) => {
 
     const saleId = saleInfo.lastInsertRowid;
     const insertItem = db.prepare(`
-      INSERT INTO sale_items (sale_id, product_id, variant_id, product_name, barcode, category_id, category_name, quantity, unit, returned_qty, unit_price, unit_cost, line_total)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+      INSERT INTO sale_items (sale_id, product_id, variant_id, product_name, barcode, category_id, category_name, quantity, unit, returned_qty, unit_price, unit_cost, line_total, pack_qty)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
     `);
+    const isPack = db.prepare('SELECT pack_qty FROM product_variants WHERE id = ?');
     const updateProdStock = db.prepare('UPDATE products SET stock = MAX(0, stock - ?) WHERE id = ?');
     const updateVarStock = db.prepare('UPDATE product_variants SET stock = MAX(0, stock - ?) WHERE id = ?');
     const insertMove = db.prepare(`
@@ -1024,17 +1086,19 @@ app.post('/api/sales', requireAuth, requirePermission('pos'), (req, res) => {
     for (const it of preparedItems) {
       insertItem.run(
         saleId, it.product_id, it.variant_id, it.product_name, it.barcode,
-        it.category_id, it.category_name, it.quantity, it.unit, it.unit_price, it.unit_cost, it.line_total
+        it.category_id, it.category_name, it.quantity, it.unit, it.unit_price, it.unit_cost, it.line_total, it.pack_qty
       );
-      if (it.variant_id) updateVarStock.run(it.quantity, it.variant_id);
-      updateProdStock.run(it.quantity, it.product_id);
+      const pieces = roundQty(it.quantity * it.pack_qty);
+      const packVariant = it.variant_id && Number((isPack.get(it.variant_id) || {}).pack_qty) > 0;
+      if (it.variant_id && !packVariant) updateVarStock.run(it.quantity, it.variant_id);
+      updateProdStock.run(pieces, it.product_id);
       const updated = db.prepare('SELECT stock FROM products WHERE id = ?').get(it.product_id);
       insertMove.run(
-        it.product_id, -it.quantity, updated ? updated.stock : 0,
+        it.product_id, -pieces, updated ? updated.stock : 0,
         `فاتورة #${invoiceNumber}`, req.user.id, req.user.full_name, createdAt
       );
       const upd = { seq: ++stockSeq, product_id: it.product_id, stock: updated ? updated.stock : 0 };
-      if (it.variant_id) {
+      if (it.variant_id && !packVariant) {
         const v = db.prepare('SELECT stock FROM product_variants WHERE id = ?').get(it.variant_id);
         upd.variant_id = it.variant_id;
         upd.variant_stock = v ? v.stock : 0;
@@ -1115,13 +1179,17 @@ app.post('/api/sales/:id/return', requireAuth, requirePermission('reports'), (re
       db.prepare('UPDATE sale_items SET returned_qty = returned_qty + ? WHERE id = ?').run(actualRet, si.id);
 
       if (si.product_id) {
-        db.prepare('UPDATE products SET stock = stock + ? WHERE id = ?').run(actualRet, si.product_id);
-        if (si.variant_id) {
+        // a carton line puts its pieces back (2 cartons of 20 = 40 pieces)
+        const linePack = Number(si.pack_qty) > 0 ? Number(si.pack_qty) : 1;
+        const backPieces = roundQty(actualRet * linePack);
+        const packLine = linePack !== 1 || (si.variant_id && Number((db.prepare('SELECT pack_qty FROM product_variants WHERE id = ?').get(si.variant_id) || {}).pack_qty) > 0);
+        db.prepare('UPDATE products SET stock = stock + ? WHERE id = ?').run(backPieces, si.product_id);
+        if (si.variant_id && !packLine) {
           db.prepare('UPDATE product_variants SET stock = stock + ? WHERE id = ?').run(actualRet, si.variant_id);
         }
         const updated = db.prepare('SELECT stock FROM products WHERE id = ?').get(si.product_id);
         const upd = { seq: ++stockSeq, product_id: si.product_id, stock: updated ? updated.stock : 0 };
-        if (si.variant_id) {
+        if (si.variant_id && !packLine) {
           const v = db.prepare('SELECT stock FROM product_variants WHERE id = ?').get(si.variant_id);
           upd.variant_id = si.variant_id;
           upd.variant_stock = v ? v.stock : 0;
@@ -1131,7 +1199,7 @@ app.post('/api/sales/:id/return', requireAuth, requirePermission('reports'), (re
           INSERT INTO stock_movements (product_id, type, quantity, balance_after, reason, user_id, user_name, created_at)
           VALUES (?, 'مرتجع مبيعات', ?, ?, ?, ?, ?, ?)
         `).run(
-          si.product_id, actualRet, updated ? updated.stock : 0,
+          si.product_id, backPieces, updated ? updated.stock : 0,
           `مرتجع فاتورة #${sale.invoice_number}${reason ? ' - ' + reason : ''}`,
           req.user.id, req.user.full_name, createdAt
         );
