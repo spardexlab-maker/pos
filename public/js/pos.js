@@ -329,7 +329,15 @@ function drawPosProducts() {
 // v2.11 packaging units: a variant with pack_qty > 0 is a bigger unit of the same product
 // (carton of 20, egg tray of 30). Its price defaults to piece price × pieces.
 const isPackVariant = (v) => Number(v && v.pack_qty) > 0;
-const packPrice = (product, v) => Number(v.price) > 0 ? Number(v.price) : roundMoney(Number(product.price) * Number(v.pack_qty));
+// same rule as packVariantPrice() in server.js: 0 = half of the full unit's price for "نص ...", else piece × pieces
+function packPrice(product, v) {
+  if (Number(v.price) > 0) return Number(v.price);
+  if (/^نص /.test(String(v.name || ''))) {
+    const main = (product.variants || []).find((x) => x !== v && Number(x.pack_qty) > 0 && !/^نص /.test(String(x.name || '')));
+    if (main && Number(main.price) > 0) return roundMoney(Number(main.price) * Number(v.pack_qty) / Number(main.pack_qty));
+  }
+  return roundMoney(Number(product.price) * Number(v.pack_qty));
+}
 function hasPackUnits(product) { return (product.variants || []).some(isPackVariant); }
 
 let pickerProduct = null;

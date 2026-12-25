@@ -1,4 +1,4 @@
-# Spardex Cashier Pro (v2.11.1)
+# Spardex Cashier Pro (v2.11.2)
 
 نظام نقاط بيع وكاشير متكامل لسطح المكتب (Windows) يعمل **100% أوفلاين بدون إنترنت** بقاعدة بيانات SQLite محلية، من تطوير شركة **Spardex Lab LLC** — *برمجيات تُبنى بعناية*.
 
@@ -10,8 +10,8 @@
 
 ## تحميل البرنامج (Windows)
 من صفحة **[Releases](https://github.com/spardexlab-maker/pos/releases)**:
-- `Spardex Cashier Pro Setup 2.11.1.exe` — ملف التنصيب (موصى به).
-- `Spardex Cashier Pro 2.11.1 Portable.exe` — نسخة محمولة بدون تنصيب.
+- `Spardex Cashier Pro Setup 2.11.2.exe` — ملف التنصيب (موصى به).
+- `Spardex Cashier Pro 2.11.2 Portable.exe` — نسخة محمولة بدون تنصيب.
 - `iraq-catalog-100000.csv` و `iraq-catalog-10000.csv` — كتالوج منتجات عراقية جاهز للاستيراد (انظر أدناه).
 
 📘 **دليل التنصيب والربط بين جهازين خطوة بخطوة:** [docs/دليل-التنصيب-والربط.md](docs/دليل-التنصيب-والربط.md)
@@ -26,6 +26,7 @@
 - المخزون يبقى **بالقطعة**: تكدر تكتب الكمية بالكرتونة (17 كرتونة × 8 = 136 قطعة)، ونافذة **"وصلت بضاعة"** تقبل الكرتونات.
 - بالبيع: الضغط على المادة يفتح **قطعة / طبقة / نص طبقة**، و**البيع بالمبلغ** (1000 دينار بيض = 4 بيضات). بيع كرتونة ينقص عدد قطعها من المخزون، والإرجاع يرجعها.
 - باركود الكرتونة يضيف الكرتونة مباشرة.
+- **v2.11.2:** اسم الوحدة يُختار بضغطة (كرتونة/طبقة/باكيت...)، الكمية تتحول لـ"طبقة" وحدها للمادة الجديدة، سعر النص = نص سعر الطبقة، سعر شراء الطبقة يتقسم على القطع، وتنبيه إذا سعر الشراء فارغ أو أكبر من البيع.
 - **v2.11.1:** سعر القطعة صار اختياري إذا كتبت سعر الطبقة/الكرتونة (البيض: طبقة 24 بـ 6000 ← البيضة 250 تلقائياً).
 
 ## الجديد في v2.10.0 — إدخال أسهل
@@ -164,8 +165,8 @@ node scripts/seed-iraq-catalog.js --stock zero --count 20000 --csv catalog.csv
 
 ### بناء ملفات ويندوز (`.exe`)
 ```bash
-npm run build:installer   # dist/Spardex Cashier Pro Setup 2.11.1.exe
-npm run build:portable    # dist/Spardex Cashier Pro 2.11.1 Portable.exe
+npm run build:installer   # dist/Spardex Cashier Pro Setup 2.11.2.exe
+npm run build:portable    # dist/Spardex Cashier Pro 2.11.2 Portable.exe
 npm run build:all         # الاثنين معاً
 ```
 > البناء يتم تلقائياً أيضاً عبر **GitHub Actions** (`.github/workflows/build-windows.yml`) على جهاز ويندوز عند كل `push`، ويُنشر الملفان في صفحة Releases.

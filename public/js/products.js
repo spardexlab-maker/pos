@@ -314,12 +314,16 @@ function openProductFormModal(product = null) {
   const packs = (product?.variants || []).filter((v) => Number(v.pack_qty) > 0);
   const mainPack = packs.find((v) => !/^نص /.test(v.name)) || null;
   const halfPack = packs.find((v) => v !== mainPack && /^نص /.test(v.name)) || null;
-  document.getElementById('prodPackName').value = mainPack ? mainPack.name : '';
+  setPackName(mainPack ? mainPack.name : '');
   document.getElementById('prodPackQty').value = mainPack ? mainPack.pack_qty : '';
   document.getElementById('prodPackPrice').value = mainPack && Number(mainPack.price) > 0 ? mainPack.price : '';
   document.getElementById('prodPackBarcode').value = mainPack ? (mainPack.barcode || '') : '';
   document.getElementById('prodPackHalf').checked = Boolean(halfPack);
-  document.getElementById('prodPackHalfPrice').value = halfPack && Number(halfPack.price) > 0 ? halfPack.price : '';
+  // a half price equal to half the tray price is the automatic one: show it empty so it follows the tray price
+  const autoHalf = mainPack && halfPack && Number(mainPack.price) > 0 && Number(halfPack.price) === roundMoney(Number(mainPack.price) / 2);
+  document.getElementById('prodPackHalfPrice').value = halfPack && Number(halfPack.price) > 0 && !autoHalf ? halfPack.price : '';
+  document.getElementById('prodPackCost').value = '';
+  ProdState.stockUnitTouched = false;
   document.getElementById('prodPackBox').open = Boolean(mainPack);
   document.getElementById('prodStockUnit').value = 'piece';
   refreshPackHints();
@@ -344,13 +348,15 @@ function resetProductFormForNext() {
   const keepCat = document.getElementById('prodCategorySelect').value;
   const keepSup = document.getElementById('prodSupplierSelect').value;
   const keepOpen = document.getElementById('prodMoreOpts').open;
-  const keepPack = ['prodPackName', 'prodPackQty'].map((id) => document.getElementById(id).value);
+  const keepPack = [document.getElementById('prodPackName').value, document.getElementById('prodPackQty').value];
   const keepPackOpen = document.getElementById('prodPackBox').open;
   const keepUnit = document.getElementById('prodStockUnit').value;
+  const keepTouched = ProdState.stockUnitTouched;
   openProductFormModal(null);
+  ProdState.stockUnitTouched = keepTouched;
   // the next product usually comes in the same kind of carton
   if (keepPackOpen && keepPack[1]) {
-    document.getElementById('prodPackName').value = keepPack[0];
+    setPackName(keepPack[0]);
     document.getElementById('prodPackQty').value = keepPack[1];
     document.getElementById('prodPackBox').open = true;
     document.getElementById('prodStockUnit').value = keepUnit;
@@ -367,37 +373,75 @@ function formPackQty() {
   return q > 1 ? q : 0;
 }
 
+const PACK_CHIP_NAMES = ['كرتونة', 'طبقة', 'باكيت', 'شدّة', 'درزن'];
+// big-unit name: a chip for the usual names, "اسم ثاني…" opens a text box
+function setPackName(name, other = false) {
+  name = String(name || '').trim();
+  const input = document.getElementById('prodPackName');
+  const custom = other || (name !== '' && !PACK_CHIP_NAMES.includes(name));
+  input.value = name;
+  input.classList.toggle('hidden', !custom);
+  document.querySelectorAll('#prodPackChips .pack-chip').forEach((c) => {
+    c.classList.toggle('active', custom ? c.dataset.packName === '' : (name !== '' && c.dataset.packName === name));
+  });
+}
+
+// piece purchase cost: typed, or the carton's purchase cost ÷ its pieces
+function formPieceCost() {
+  const typed = Number(document.getElementById('prodCostInput').value) || 0;
+  if (typed) return { cost: typed, derived: false };
+  const packQty = formPackQty();
+  const packCost = Number(document.getElementById('prodPackCost').value) || 0;
+  return packQty && packCost ? { cost: Math.round(packCost / packQty * 100) / 100, derived: true } : { cost: 0, derived: false };
+}
+
 function refreshPackHints() {
   const packQty = formPackQty();
+  const isNew = !document.getElementById('prodEditId').value;
+  // typing how many pieces a carton holds picks "كرتونة" so the name is never left empty by mistake
+  if (packQty && !document.getElementById('prodPackName').value.trim() && document.getElementById('prodPackName').classList.contains('hidden')) setPackName('كرتونة');
   const packName = document.getElementById('prodPackName').value.trim() || 'كرتونة';
+  document.querySelectorAll('.pack-name-label').forEach((el) => { el.textContent = packName; });
   const unitSel = document.getElementById('prodStockUnit');
   const packOpt = document.getElementById('prodStockUnitPack');
   packOpt.hidden = !packQty;
   packOpt.textContent = packName;
   if (!packQty && unitSel.value === 'pack') unitSel.value = 'piece';
+  // a new product that comes in trays is usually counted in trays ("10 طبقات"), not pieces
+  if (packQty && isNew && !ProdState.stockUnitTouched) unitSel.value = 'pack';
   document.getElementById('prodPackHalfRow').classList.toggle('hidden', !document.getElementById('prodPackHalf').checked);
 
   const typedPrice = Number(document.getElementById('prodPriceInput').value) || 0;
   const typedPack = Number(document.getElementById('prodPackPrice').value) || 0;
   // eggs: only the tray price is known → the piece price is worked out (6000 / 24 = 250)
   const price = typedPrice || (packQty && typedPack ? roundMoney(typedPack / packQty) : 0);
-  document.getElementById('prodPriceHint').textContent = !typedPrice && price ? `فارغ = ${fmt(price)} للقطعة (سعر الـ${packName} ÷ ${packQty})` : '';
+  document.getElementById('prodPriceHint').textContent = !typedPrice && price ? `فارغ = ${fmt(price)} للقطعة (سعر ال${packName} ÷ ${packQty})` : '';
   const packHint = document.getElementById('prodPackHint');
+  const full = typedPack || roundMoney(price * packQty);
   if (packQty) {
-    const full = Number(document.getElementById('prodPackPrice').value) || roundMoney(price * packQty);
-    let t = `الـ${packName} = ${packQty} قطعة بـ ${fmt(full)}`;
+    let t = `ال${packName} = ${packQty} قطعة بـ ${fmt(full)}`;
     if (document.getElementById('prodPackHalf').checked) {
-      const halfPrice = Number(document.getElementById('prodPackHalfPrice').value) || roundMoney(price * packQty / 2);
+      const halfPrice = Number(document.getElementById('prodPackHalfPrice').value) || roundMoney(full / 2);
       t += ` • نص ${packName} = ${packQty / 2} قطعة بـ ${fmt(halfPrice)}`;
     }
-    packHint.textContent = t + ' — وبالبيع تكدر تبيع قطعة أو بالمبلغ هم';
+    if (price) t += ` • بالمبلغ: 1,000 = ${Math.floor(1000 / price + 1e-9)} قطعة`;
+    packHint.textContent = t;
   } else packHint.textContent = '';
 
   const stockVal = Number(document.getElementById('prodStockInput').value) || 0;
   const stockHint = document.getElementById('prodStockHint');
+  stockHint.classList.toggle('strong-hint', Boolean(packQty && stockVal));
   stockHint.textContent = unitSel.value === 'pack' && packQty && stockVal
-    ? `= ${fmtQty(stockVal * packQty)} قطعة بالمخزن`
-    : (packQty && stockVal ? `= ${Math.floor(stockVal / packQty)} ${packName} و ${fmtQty(stockVal % packQty)} قطعة` : '');
+    ? `= ${fmtQty(stockVal * packQty)} قطعة بالمخزن (${fmtQty(stockVal)} ${packName})`
+    : (packQty && stockVal ? `= ${fmtQty(stockVal)} قطعة (${Math.floor(stockVal / packQty)} ${packName} و ${fmtQty(Math.round((stockVal % packQty) * 10000) / 10000)} قطعة)` : '');
+
+  const pc = formPieceCost();
+  const costHint = document.getElementById('prodCostHint');
+  costHint.classList.toggle('warn-hint', !pc.cost);
+  if (!pc.cost) costHint.textContent = '⚠️ اكتب سعر الشراء حتى تطلع الأرباح صح';
+  else if (pc.derived) costHint.textContent = `فارغ = ${fmt(pc.cost)} للقطعة (سعر شراء ال${packName} ÷ ${packQty})`;
+  else costHint.textContent = price && pc.cost > price ? '⚠️ سعر الشراء أكبر من سعر البيع!' : '';
+  if (pc.cost && price && pc.cost > price) { costHint.classList.add('warn-hint'); costHint.textContent = '⚠️ سعر الشراء أكبر من سعر البيع!'; }
 }
 
 async function openProductDetails(productId) {
@@ -414,7 +458,7 @@ async function openProductDetails(productId) {
         <tr>
           <td>${escapeHtml(v.name)}</td>
           <td>${escapeHtml(v.barcode || '-')}</td>
-          <td>${Number(v.pack_qty) > 0 && !(Number(v.price) > 0) ? fmt(roundMoney(Number(data.product.price) * Number(v.pack_qty))) : fmt(v.price)}</td>
+          <td>${Number(v.pack_qty) > 0 ? fmt(packPrice({ ...data.product, variants: data.variants }, v)) : fmt(v.price)}</td>
           <td>${Number(v.pack_qty) > 0 ? `${v.pack_qty} قطعة` : v.stock}</td>
           <td><button class="btn btn-danger btn-sm" data-del-var="${v.id}">حذف</button></td>
         </tr>
@@ -568,7 +612,18 @@ document.addEventListener('DOMContentLoaded', () => {
     if (next.select) next.select();
   });
 
-  ['prodPackName', 'prodPackQty', 'prodPackPrice', 'prodPackHalf', 'prodPackHalfPrice', 'prodPriceInput', 'prodStockInput', 'prodStockUnit']
+  // registered before the hint listeners: choosing from the list fires "input" first, and the auto-switch
+  // to the tray unit must already know the cashier picked a unit by hand
+  ['input', 'change'].forEach((ev) => document.getElementById('prodStockUnit').addEventListener(ev, () => { ProdState.stockUnitTouched = true; }));
+  document.querySelectorAll('#prodPackChips .pack-chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      const other = chip.dataset.packName === '';
+      setPackName(other ? '' : chip.dataset.packName, other);
+      if (other) document.getElementById('prodPackName').focus();
+      refreshPackHints();
+    });
+  });
+  ['prodPackName', 'prodPackQty', 'prodPackPrice', 'prodPackHalf', 'prodPackHalfPrice', 'prodPackCost', 'prodCostInput', 'prodPriceInput', 'prodStockInput', 'prodStockUnit']
     .forEach((id) => {
       const el = document.getElementById(id);
       el.addEventListener('input', refreshPackHints);
@@ -602,7 +657,7 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
     fd.append('price', String(priceVal));
-    fd.append('cost', document.getElementById('prodCostInput').value);
+    fd.append('cost', String(formPieceCost().cost));
     const packQty = formPackQty();
     const rawStock = Number(document.getElementById('prodStockInput').value) || 0;
     const inPacks = document.getElementById('prodStockUnit').value === 'pack' && packQty;
@@ -727,7 +782,7 @@ function mainPackOf(p) {
 function packTagHtml(p) {
   const v = mainPackOf(p);
   if (!v) return '';
-  const price = Number(v.price) > 0 ? Number(v.price) : roundMoney(Number(p.price) * Number(v.pack_qty));
+  const price = packPrice(p, v);
   return `<div class="per-kg-tag">${escapeHtml(v.name)} ${v.pack_qty}: ${fmt(price)}</div>`;
 }
 function packStockHtml(p) {

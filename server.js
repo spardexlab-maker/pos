@@ -625,6 +625,18 @@ function roundMoney(x, settings) {
 // 4 decimals: "1000 dinars of nuts at 15,750/kg" = 0.0635 kg charges exactly 1000
 const roundQty = (q) => Math.round(q * 10000) / 10000;
 
+// Price of a pack variant. 0 = automatic: a half unit ("نص طبقة") costs half of its full unit's price
+// when that one has a price; otherwise piece price × pieces.
+function packVariantPrice(db, prod, v, moneySettings) {
+  if (Number(v.price) > 0) return Number(v.price);
+  const pack = Number(v.pack_qty) || 0;
+  if (/^نص /.test(String(v.name || ''))) {
+    const main = db.prepare("SELECT * FROM product_variants WHERE product_id = ? AND pack_qty > 0 AND id <> ? AND name NOT LIKE 'نص %' ORDER BY id ASC LIMIT 1").get(prod.id, v.id);
+    if (main && Number(main.price) > 0 && Number(main.pack_qty) > 0) return roundMoney(Number(main.price) * pack / Number(main.pack_qty), moneySettings);
+  }
+  return roundMoney(Number(prod.price) * pack, moneySettings);
+}
+
 // v2.11: the product form's "big unit" (carton / tray): the first pack variant of the product.
 // Body fields pack_name, pack_qty, pack_price, pack_barcode; sent empty → that unit is removed.
 // Returns an error text, or ''.
@@ -1006,7 +1018,7 @@ app.post('/api/sales', requireAuth, requirePermission('pos'), (req, res) => {
         const pack = Number(v.pack_qty) || 0;
         if (pack > 0) {
           packQty = pack;
-          unitPrice = Number(v.price) || roundMoney(unitPrice * pack, moneySettings);
+          unitPrice = packVariantPrice(db, prod, v, moneySettings);
           unitCost = Math.round(unitCost * pack * 100) / 100;
           displayName = `${prod.name} - ${v.name} (${pack} قطعة)`;
         } else {

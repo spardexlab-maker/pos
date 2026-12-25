@@ -924,12 +924,16 @@
             <div class="unit-hint" style="margin-bottom:8px;">إذا ما تعرف سعر القطعة (مثل البيض) اترك سعر القطعة فارغ واكتب سعر الطبقة هنا — البرنامج يقسمه.</div>
             <div class="two-col">
               <div class="form-group">
-                <label>اسم الوحدة الكبيرة</label>
-                <input type="text" id="prodPackName" class="form-control" list="packNameList" placeholder="كرتونة / طبقة / باكيت" />
-                <datalist id="packNameList">
-                  <option value="كرتونة"></option><option value="طبقة"></option><option value="باكيت"></option>
-                  <option value="شدّة"></option><option value="درزن"></option><option value="كيس"></option>
-                </datalist>
+                <label>شنو اسمها؟ <small class="text-muted">(اضغط وحدة)</small></label>
+                <div class="pack-chips" id="prodPackChips">
+                  <button type="button" class="pack-chip" data-pack-name="كرتونة">كرتونة</button>
+                  <button type="button" class="pack-chip" data-pack-name="طبقة">طبقة</button>
+                  <button type="button" class="pack-chip" data-pack-name="باكيت">باكيت</button>
+                  <button type="button" class="pack-chip" data-pack-name="شدّة">شدّة</button>
+                  <button type="button" class="pack-chip" data-pack-name="درزن">درزن</button>
+                  <button type="button" class="pack-chip" data-pack-name="">اسم ثاني…</button>
+                </div>
+                <input type="text" id="prodPackName" class="form-control hidden" placeholder="اكتب الاسم (مثلاً: كيس)" />
               </div>
               <div class="form-group">
                 <label>كم قطعة بيها؟</label>
@@ -938,28 +942,33 @@
             </div>
             <div class="two-col">
               <div class="form-group">
-                <label>سعر بيعها كاملة</label>
+                <label>سعر بيع ال<span class="pack-name-label">كرتونة</span> كاملة</label>
                 <input type="number" step="any" min="0" id="prodPackPrice" class="form-control" inputmode="decimal" placeholder="فارغ = سعر القطعة × العدد" />
               </div>
               <div class="form-group">
-                <label>باركود الكرتونة <small class="text-muted">(إذا عليها)</small></label>
+                <label>باركود ال<span class="pack-name-label">كرتونة</span> <small class="text-muted">(إذا عليها)</small></label>
                 <input type="text" id="prodPackBarcode" class="form-control" placeholder="اختياري" />
               </div>
             </div>
             <label class="checkbox-row" style="margin-bottom:8px;">
               <input type="checkbox" id="prodPackHalf" />
-              <span>نبيع <b>نصها</b> هم (مثل نص طبقة بيض)</span>
+              <span>نبيع <b>نص <span class="pack-name-label">كرتونة</span></b> هم (مثل نص طبقة بيض)</span>
             </label>
             <div class="form-group hidden" id="prodPackHalfRow">
-              <label>سعر النص</label>
-              <input type="number" step="any" min="0" id="prodPackHalfPrice" class="form-control" inputmode="decimal" placeholder="فارغ = سعر القطعة × نص العدد" />
+              <label>سعر نص ال<span class="pack-name-label">كرتونة</span></label>
+              <input type="number" step="any" min="0" id="prodPackHalfPrice" class="form-control" inputmode="decimal" placeholder="فارغ = نص سعر الطبقة" />
+            </div>
+            <div class="form-group">
+              <label>سعر شراء ال<span class="pack-name-label">كرتونة</span> <small class="text-muted">(إذا ما تعرف سعر شراء القطعة)</small></label>
+              <input type="number" step="any" min="0" id="prodPackCost" class="form-control" inputmode="decimal" placeholder="اختياري — البرنامج يقسمه على العدد" />
             </div>
             <div class="unit-hint" id="prodPackHint"></div>
           </details>
           <div class="two-col">
             <div class="form-group">
               <label>سعر الشراء <small class="text-muted">(لحساب الربح)</small></label>
-              <input type="number" step="any" min="0" id="prodCostInput" class="form-control" inputmode="decimal" placeholder="اختياري" />
+              <input type="number" step="any" min="0" id="prodCostInput" class="form-control" inputmode="decimal" placeholder="سعر شراء القطعة" />
+              <div class="unit-hint warn-hint" id="prodCostHint"></div>
             </div>
             <div class="form-group">
               <label>الفئة</label>
