@@ -247,13 +247,18 @@ function silentPrintingEnabled() {
 
 // Wraps receipt/Z HTML into a standalone document for the hidden print window
 function buildPrintDocument(innerHtml, paperWidth) {
-  const width = Number(paperWidth || (getPrinterSettings() || {}).paperWidth) === 58 ? 58 : 80;
+  const p = getPrinterSettings() || {};
+  const width = Number(paperWidth || p.paperWidth) === 58 ? 58 : 80;
+  // thermal printers print only part of the roll: 72 mm of 80 mm paper, 48 mm of 58 mm paper.
+  // Drawing the full paper width cut the right edge (where Arabic lines start).
+  const narrow = [0, 4, 8].includes(Number(p.printNarrow)) ? Number(p.printNarrow) : 0;
+  const printable = (width === 58 ? 48 : 72) - narrow;
   const origin = window.location.origin;
   return `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8" />
     <base href="${origin}/" />
     <link rel="stylesheet" href="${origin}/vendor/cairo.css" />
     <link rel="stylesheet" href="${origin}/css/print.css" />
-    <style>:root{--paper-width:${width}mm}</style>
+    <style>:root{--paper-width:${width}mm;--print-width:${printable}mm}</style>
   </head><body class="paper-${width}"><div class="receipt-paper">${innerHtml}</div></body></html>`;
 }
 

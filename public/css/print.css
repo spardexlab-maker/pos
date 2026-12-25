@@ -1,8 +1,12 @@
 /* Standalone stylesheet for silent thermal printing (receipt + Z report). Paper width is set by --paper-width */
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body { background: #fff; }
+html { width: var(--paper-width, 80mm); }
 body {
-  width: var(--paper-width, 80mm);
+  /* only the printable part of the roll (72 mm of 80 mm), from the left edge where the printer starts */
+  width: var(--print-width, 72mm);
+  margin: 0 auto 0 0;
+  overflow: hidden;
   font-family: 'Cairo', 'Segoe UI', Tahoma, sans-serif;
   color: #000;
   direction: rtl;
@@ -12,7 +16,8 @@ body {
 @page { margin: 0; }
 .receipt-paper {
   width: 100%;
-  padding: 2mm 3mm 4mm;
+  padding: 2mm 1.5mm 4mm;
+  overflow-wrap: anywhere;
   font-size: 12px;
   font-weight: 600;
   line-height: 1.45;
@@ -25,7 +30,8 @@ body.paper-58 .receipt-paper { font-size: 10.5px; padding: 1.5mm 2mm 3mm; }
 .receipt-table { width: 100%; border-collapse: collapse; margin: 6px 0; }
 .receipt-table th { font-size: 11px; font-weight: 800; border-bottom: 1px solid #000; padding: 3px 2px; text-align: center; }
 .receipt-table td { padding: 3px 2px; font-size: 11.5px; border-bottom: 1px dotted #555; text-align: center; vertical-align: top; }
-.receipt-table td:first-child, .receipt-table th:first-child { text-align: right; }
+.receipt-table td:first-child, .receipt-table th:first-child { text-align: right; word-break: break-word; }
+.receipt-table td:not(:first-child) { white-space: nowrap; }
 .receipt-table td div { color: #000 !important; }
 .receipt-totals { margin-top: 6px; padding-top: 6px; border-top: 1px dashed #000; }
 .receipt-total-row { display: flex; justify-content: space-between; margin-bottom: 3px; }

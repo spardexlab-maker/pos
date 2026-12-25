@@ -1,12 +1,12 @@
 # CLAUDE.md — Project Handoff & Engineering Guide
 
-This file provides complete context for **Claude** (or any developer) taking over **Spardex Cashier Pro** (`v2.10.2`) by **Spardex Lab LLC**.
+This file provides complete context for **Claude** (or any developer) taking over **Spardex Cashier Pro** (`v2.10.3`) by **Spardex Lab LLC**.
 
 ---
 
 ## 1. Brand & Company Identity
 - **App Name:** `Spardex Cashier Pro`
-- **Version:** `2.10.2`
+- **Version:** `2.10.3`
 - **Company:** `Spardex Lab LLC` (`شركة سباردكس لاب للحلول البرمجية`)
 - **Tagline:** `برمجيات تُبنى بعناية` / `Software, thoughtfully built.`
 - **Website:** `https://www.spardexlab.site/`
@@ -119,6 +119,9 @@ This file provides complete context for **Claude** (or any developer) taking ove
 3. **Customers & Credit/Debt Ledger (`العملاء والديون / الآجل`):** Credit sales, partial/full debt repayments, payment receipts, customer statements.
 5. **Dual Currency (`IQD + USD`)** with daily exchange rate.
 
+### v2.10.3 receipt width notes
+- Thermal printers print only part of the roll (XP-Q260: 72 mm of 80 mm; 48 mm of 58 mm). Receipts were drawn full paper width and RTL lines lost their start on the right. `buildPrintDocument` (api.js) sets `--print-width` = 72/48 mm minus `printer.printNarrow` (0/4/8, per terminal, `#prnNarrow`); `print.css` gives `body` that width at the left edge. The browser-dialog path (`#receiptPrintArea`, style.css) uses 72 mm too.
+
 ### v2.10.0 simple-entry notes
 - POS unknown barcode (search Enter with 4+ digits and the search found nothing (`PosState.total === 0`; a partial barcode that matches products just stays a search), or the global scanner) calls `barcodeNotFound(code)` (`pos.js`): users with `products` permission get `#quickAddModal` (barcode, name, price, optional stock, `#qaCategory` preset to the POS's open category, by-weight) → `POST /api/products` with cost 0 → `addToCart`. Others get a toast.
 - `#productModal`: essentials first; supplier/min stock/expiry/by-weight/image live in `<details id="prodMoreOpts">` (opened when editing a product that uses them). Cost is optional. Two submit buttons: `data-after="close"` and `#prodSaveNextBtn` (`data-after="next"`, new products only) → `resetProductFormForNext()` keeps category/supplier. Enter moves barcode → name → price → stock → cost.
@@ -165,4 +168,4 @@ This file provides complete context for **Claude** (or any developer) taking ove
 - Key = `SPX1.<b64url(JSON {v,mid,name,terminals,exp,iat})>.<b64url(Ed25519 sig)>`, bound to the **main computer's** Machine ID (sha256 of Windows MachineGuid). Clients inherit it.
 - `GET /api/license` (public), `POST /api/license/activate` (public, key verified server-side). Expired → `POST /api/sales` returns 403 `code:LICENSE`. Login from a new terminal beyond the licensed count of live SSE terminals → 403 `code:TERMINALS`.
 - The PRIVATE key is held by Spardex Lab only (`.gitignore` blocks `keys/` and `*PRIVATE*.pem`). Losing it means no new keys for the embedded public key.
-- Printer settings live per terminal in `terminal-config.json` → `printer {silent,name,paperWidth,copies,autoPrint,openDrawer}`; IPC `print:listPrinters|saveSettings|html|openDrawer`.
+- Printer settings live per terminal in `terminal-config.json` → `printer {silent,name,paperWidth,printNarrow,copies,autoPrint,openDrawer}`; IPC `print:listPrinters|saveSettings|html|openDrawer`.

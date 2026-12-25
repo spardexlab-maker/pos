@@ -322,6 +322,7 @@ async function loadPrinterTab() {
   sel.value = p.name || '';
   document.getElementById('prnPaper').value = String(p.paperWidth || 80);
   document.getElementById('prnCopies').value = String(p.copies || 1);
+  document.getElementById('prnNarrow').value = String(p.printNarrow || 0);
   document.getElementById('prnSilent').checked = Boolean(p.silent);
   // v2.8: printing is chosen per sale (بيع / بيع وطباعة), so there is no auto-print checkbox any more
   document.getElementById('prnDrawer').checked = Boolean(p.openDrawer);
@@ -333,6 +334,7 @@ async function savePrinterForm() {
     name: document.getElementById('prnName').value,
     paperWidth: Number(document.getElementById('prnPaper').value),
     copies: Number(document.getElementById('prnCopies').value),
+    printNarrow: Number(document.getElementById('prnNarrow').value),
     silent: document.getElementById('prnSilent').checked,
     autoPrint: true,
     openDrawer: document.getElementById('prnDrawer').checked

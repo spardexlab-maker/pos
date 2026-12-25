@@ -18,6 +18,9 @@ function normalizePrinter(p) {
     silent: p.silent === true,                 // print directly without the print dialog
     name: String(p.name || ''),                // Windows printer name ('' = default printer)
     paperWidth: Number(p.paperWidth) === 58 ? 58 : 80,
+    // v2.10.3: how many mm narrower than the printer's printable width (72 mm on 80 mm paper) to draw,
+    // for printers whose driver still cuts the right edge
+    printNarrow: [0, 4, 8].includes(Number(p.printNarrow)) ? Number(p.printNarrow) : 0,
     copies: Math.min(3, Math.max(1, Number(p.copies) || 1)),
     autoPrint: p.autoPrint !== false,          // print automatically after each sale (F9)
     openDrawer: p.openDrawer === true          // kick the cash drawer after cash sales
