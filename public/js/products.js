@@ -377,7 +377,11 @@ function refreshPackHints() {
   if (!packQty && unitSel.value === 'pack') unitSel.value = 'piece';
   document.getElementById('prodPackHalfRow').classList.toggle('hidden', !document.getElementById('prodPackHalf').checked);
 
-  const price = Number(document.getElementById('prodPriceInput').value) || 0;
+  const typedPrice = Number(document.getElementById('prodPriceInput').value) || 0;
+  const typedPack = Number(document.getElementById('prodPackPrice').value) || 0;
+  // eggs: only the tray price is known → the piece price is worked out (6000 / 24 = 250)
+  const price = typedPrice || (packQty && typedPack ? roundMoney(typedPack / packQty) : 0);
+  document.getElementById('prodPriceHint').textContent = !typedPrice && price ? `فارغ = ${fmt(price)} للقطعة (سعر الـ${packName} ÷ ${packQty})` : '';
   const packHint = document.getElementById('prodPackHint');
   if (packQty) {
     const full = Number(document.getElementById('prodPackPrice').value) || roundMoney(price * packQty);
@@ -590,7 +594,14 @@ document.addEventListener('DOMContentLoaded', () => {
     fd.append('name', document.getElementById('prodNameInput').value.trim());
     fd.append('category_id', document.getElementById('prodCategorySelect').value);
     fd.append('supplier_id', document.getElementById('prodSupplierSelect').value);
-    fd.append('price', document.getElementById('prodPriceInput').value);
+    let priceVal = Number(document.getElementById('prodPriceInput').value) || 0;
+    const packPriceVal = Number(document.getElementById('prodPackPrice').value) || 0;
+    if (!priceVal && formPackQty() && packPriceVal) priceVal = roundMoney(packPriceVal / formPackQty());
+    if (!priceVal && document.getElementById('prodPriceInput').value.trim() === '') {
+      showAlert('اكتب سعر البيع، أو سعر الكرتونة/الطبقة وعدد قطعها');
+      return;
+    }
+    fd.append('price', String(priceVal));
     fd.append('cost', document.getElementById('prodCostInput').value);
     const packQty = formPackQty();
     const rawStock = Number(document.getElementById('prodStockInput').value) || 0;

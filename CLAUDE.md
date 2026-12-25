@@ -1,12 +1,12 @@
 # CLAUDE.md — Project Handoff & Engineering Guide
 
-This file provides complete context for **Claude** (or any developer) taking over **Spardex Cashier Pro** (`v2.11.0`) by **Spardex Lab LLC**.
+This file provides complete context for **Claude** (or any developer) taking over **Spardex Cashier Pro** (`v2.11.1`) by **Spardex Lab LLC**.
 
 ---
 
 ## 1. Brand & Company Identity
 - **App Name:** `Spardex Cashier Pro`
-- **Version:** `2.11.0`
+- **Version:** `2.11.1`
 - **Company:** `Spardex Lab LLC` (`شركة سباردكس لاب للحلول البرمجية`)
 - **Tagline:** `برمجيات تُبنى بعناية` / `Software, thoughtfully built.`
 - **Website:** `https://www.spardexlab.site/`
@@ -122,6 +122,7 @@ This file provides complete context for **Claude** (or any developer) taking ove
 ### v2.11.0 packaging units (carton / egg tray)
 - `product_variants.pack_qty` (> 0 = a bigger unit of the same product: carton of 20, tray of 30; 0 = old-style size with its own stock). Pack variants keep `stock = 0`: stock lives on the product **in pieces**. Selling one takes `quantity × pack_qty` from `products.stock`; `sale_items.pack_qty` (default 1) stores it so returns put the pieces back. Price 0 = piece price × pack_qty; unit cost = product cost × pack_qty.
 - Product form: `pack_name`, `pack_qty`, `pack_price`, `pack_barcode`, `pack_half`, `pack_half_price` → `savePrimaryPack()` (server.js) upserts the first pack variant and an optional half (`نص <name>`). Sending `pack_qty` ≤ 1 removes them; omitting `pack_qty` leaves them alone. Pack barcodes must not clash with any product/variant barcode.
+- v2.11.1: the piece price may be left empty when a pack price is given: piece price = roundMoney(pack price / pack_qty) (`#prodPriceHint`).
 - UI: `#prodPackBox`, `#prodStockUnit` (stock typed in packs), `#adjustUnitSelect` (receiving in cartons, default type "purchase"); POS `openVariantPicker` shows "قطعة واحدة" + packs and `#variantAmountForm` (sell by amount = floor(amount / piece price) pieces).
 
 ### v2.10.3 receipt width notes
