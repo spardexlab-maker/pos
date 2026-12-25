@@ -1,12 +1,12 @@
 # CLAUDE.md — Project Handoff & Engineering Guide
 
-This file provides complete context for **Claude** (or any developer) taking over **Spardex Cashier Pro** (`v2.10.1`) by **Spardex Lab LLC**.
+This file provides complete context for **Claude** (or any developer) taking over **Spardex Cashier Pro** (`v2.10.2`) by **Spardex Lab LLC**.
 
 ---
 
 ## 1. Brand & Company Identity
 - **App Name:** `Spardex Cashier Pro`
-- **Version:** `2.10.1`
+- **Version:** `2.10.2`
 - **Company:** `Spardex Lab LLC` (`شركة سباردكس لاب للحلول البرمجية`)
 - **Tagline:** `برمجيات تُبنى بعناية` / `Software, thoughtfully built.`
 - **Website:** `https://www.spardexlab.site/`
@@ -120,7 +120,7 @@ This file provides complete context for **Claude** (or any developer) taking ove
 5. **Dual Currency (`IQD + USD`)** with daily exchange rate.
 
 ### v2.10.0 simple-entry notes
-- POS unknown barcode (search Enter with 4+ digits, or the global scanner) calls `barcodeNotFound(code)` (`pos.js`): users with `products` permission get `#quickAddModal` (barcode, name, price, optional stock, `#qaCategory` preset to the POS's open category, by-weight) → `POST /api/products` with cost 0 → `addToCart`. Others get a toast.
+- POS unknown barcode (search Enter with 4+ digits and the search found nothing (`PosState.total === 0`; a partial barcode that matches products just stays a search), or the global scanner) calls `barcodeNotFound(code)` (`pos.js`): users with `products` permission get `#quickAddModal` (barcode, name, price, optional stock, `#qaCategory` preset to the POS's open category, by-weight) → `POST /api/products` with cost 0 → `addToCart`. Others get a toast.
 - `#productModal`: essentials first; supplier/min stock/expiry/by-weight/image live in `<details id="prodMoreOpts">` (opened when editing a product that uses them). Cost is optional. Two submit buttons: `data-after="close"` and `#prodSaveNextBtn` (`data-after="next"`, new products only) → `resetProductFormForNext()` keeps category/supplier. Enter moves barcode → name → price → stock → cost.
 
 ### v2.9.1 notes

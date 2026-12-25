@@ -642,7 +642,9 @@ document.addEventListener('DOMContentLoaded', () => {
         renderPosProducts(true);
         return;
       }
-      if (/^\d{4,}$/.test(code)) {
+      // nothing at all matches this number → it is a new product (part of a barcode that matches
+      // some products just shows them, as a search)
+      if (/^\d{4,}$/.test(code) && PosState.total === 0) {
         searchInput.value = '';
         PosState.searchQuery = '';
         renderPosProducts(true);
